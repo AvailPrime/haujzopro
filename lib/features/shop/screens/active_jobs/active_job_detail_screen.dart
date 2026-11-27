@@ -11,6 +11,7 @@ import '../../../../data/repositories/support/support_config_repository.dart';
 import '../../../../data/services/geofence_config_service.dart';
 import '../../../../routes/routes.dart';
 import '../../../../utils/constants/colors.dart';
+import '../../../../utils/constants/map_styles.dart';
 import '../../../../utils/constants/sizes.dart';
 import '../../../../utils/formatters/formatter.dart';
 import '../../../../utils/helpers/helper_functions.dart';
@@ -1195,6 +1196,7 @@ class _ActiveJobDetailScreenState extends State<ActiveJobDetailScreen> {
                 Obx(
                   () => GoogleMap(
                     initialCameraPosition: CameraPosition(target: pickupLocation, zoom: 12),
+                    style: isDark ? AvailMapStyles.darkMapStyle : null,
                     markers: Set<Marker>.from(controller.detailMarkers),
                     polylines: Set<Polyline>.from(controller.detailPolylines),
                     myLocationEnabled: false,
@@ -2506,6 +2508,7 @@ class _StableActiveJobMapState extends State<StableActiveJobMap> {
 
   @override
   Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     return Obx(() {
       final currentMarkers = widget.controller.detailMarkers.toSet();
       final currentPolylines = widget.controller.detailPolylines.toSet();
@@ -2513,6 +2516,7 @@ class _StableActiveJobMapState extends State<StableActiveJobMap> {
 
       return GoogleMap(
         initialCameraPosition: _initialCameraPosition,
+        style: isDark ? AvailMapStyles.darkMapStyle : null,
         markers: currentMarkers,
         polylines: currentPolylines,
         trafficEnabled: trafficOn,

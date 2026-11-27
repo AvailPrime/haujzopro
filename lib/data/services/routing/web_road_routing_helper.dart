@@ -149,12 +149,14 @@ class WebRoadRoutingHelper {
     return true;
   }
 
-  /// Snaps route start and end cleanly onto [origin] and [destination].
+  /// Ensures road polyline endpoints remain strictly on the drivable road network,
+  /// avoiding artificial lines across buildings or yards.
   static void snapEndpoints(
     List<LatLng> routePoints,
     LatLng origin,
     LatLng destination, [
     List<RouteStepSegment>? segments,
+    double maxSnapMeters = 3.0,
   ]) {
     if (routePoints.isEmpty) return;
 
@@ -164,12 +166,12 @@ class WebRoadRoutingHelper {
       routePoints.first.latitude,
       routePoints.first.longitude,
     );
-    if (distToOrigin > 1.5) {
-      routePoints.insert(0, origin);
+    if (distToOrigin <= maxSnapMeters && distToOrigin > 0.1) {
+      routePoints[0] = origin;
       if (segments != null &&
           segments.isNotEmpty &&
           segments.first.points.isNotEmpty) {
-        segments.first.points.insert(0, origin);
+        segments.first.points[0] = origin;
       }
     }
 
@@ -179,12 +181,12 @@ class WebRoadRoutingHelper {
       routePoints.last.latitude,
       routePoints.last.longitude,
     );
-    if (distToDest > 1.5) {
-      routePoints.add(destination);
+    if (distToDest <= maxSnapMeters && distToDest > 0.1) {
+      routePoints[routePoints.length - 1] = destination;
       if (segments != null &&
           segments.isNotEmpty &&
           segments.last.points.isNotEmpty) {
-        segments.last.points.add(destination);
+        segments.last.points[segments.last.points.length - 1] = destination;
       }
     }
   }

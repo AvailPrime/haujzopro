@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 import 'package:iconsax/iconsax.dart';
+import 'package:cached_network_image/cached_network_image.dart';
 import '../../../../commons/widgets/loader/loaders.dart';
 import '../../../../data/repositories/authentication/authentication_repository.dart';
 import '../../../../data/repositories/bookings/booking_repository.dart';
@@ -189,6 +190,10 @@ class _FleetJobAssignmentSheetState extends State<FleetJobAssignmentSheet> {
               ? selectedTruck.assignedDriverPhone!
               : (driver?.phoneNumber ?? ''));
 
+      final String driverPhoto = selectedDriver?.profilePicture.trim().isNotEmpty == true
+          ? selectedDriver!.profilePicture.trim()
+          : (driver?.profilePicture ?? '').trim();
+
       await bookingRepo.acceptBooking(
         widget.booking,
         companyId,
@@ -202,6 +207,7 @@ class _FleetJobAssignmentSheetState extends State<FleetJobAssignmentSheet> {
         assignedDriverId: selectedDriver?.id,
         truckType: selectedTruck.truckType,
         rating: selectedDriver?.rating ?? 5.0,
+        driverImage: driverPhoto,
       );
 
       // Trigger ActiveJobs reload
@@ -1369,14 +1375,21 @@ class _FleetJobAssignmentSheetState extends State<FleetJobAssignmentSheet> {
                                         backgroundColor: isSelectable
                                             ? AvailColors.primary.withValues(alpha: 0.15)
                                             : Colors.grey.withValues(alpha: 0.15),
-                                        child: Text(
-                                          drv.fullName.isNotEmpty ? drv.fullName[0].toUpperCase() : 'D',
-                                          style: TextStyle(
-                                            fontWeight: FontWeight.bold,
-                                            fontSize: 14,
-                                            color: isSelectable ? AvailColors.primary : Colors.grey,
-                                          ),
-                                        ),
+                                        backgroundImage: (drv.profilePicture.trim().isNotEmpty &&
+                                                drv.profilePicture.trim().startsWith('http'))
+                                            ? CachedNetworkImageProvider(drv.profilePicture.trim())
+                                            : null,
+                                        child: (drv.profilePicture.trim().isNotEmpty &&
+                                                drv.profilePicture.trim().startsWith('http'))
+                                            ? null
+                                            : Text(
+                                                drv.fullName.isNotEmpty ? drv.fullName[0].toUpperCase() : 'D',
+                                                style: TextStyle(
+                                                  fontWeight: FontWeight.bold,
+                                                  fontSize: 14,
+                                                  color: isSelectable ? AvailColors.primary : Colors.grey,
+                                                ),
+                                              ),
                                       ),
                                       const SizedBox(width: 12),
                                       Expanded(

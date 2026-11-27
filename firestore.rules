@@ -256,19 +256,19 @@ service cloud.firestore {
         doc.get('isVerified', false) == true ||
         doc.get('kycVerified', false) == true ||
         doc.get('kybVerified', false) == true ||
-        doc.get('diditStatus', 'Not Started') in ['Approved', 'approved', 'APPROVED'] ||
-        doc.get('kycStatus', 'Not Started') in ['Approved', 'approved', 'APPROVED'] ||
-        doc.get('kybStatus', 'Not Started') in ['Approved', 'approved', 'APPROVED'] ||
-        doc.get('verificationStatus', 'unverified') in ['approved', 'Approved', 'APPROVED'] ||
-        doc.get('verification_status', 'unverified') in ['approved', 'Approved', 'APPROVED'];
+        doc.get('diditStatus', 'Not Started') in ['Approved', 'approved', 'APPROVED', 'Verified', 'verified', 'VERIFIED'] ||
+        doc.get('kycStatus', 'Not Started') in ['Approved', 'approved', 'APPROVED', 'Verified', 'verified', 'VERIFIED'] ||
+        doc.get('kybStatus', 'Not Started') in ['Approved', 'approved', 'APPROVED', 'Verified', 'verified', 'VERIFIED'] ||
+        doc.get('verificationStatus', 'unverified') in ['approved', 'Approved', 'APPROVED', 'verified', 'Verified', 'VERIFIED'] ||
+        doc.get('verification_status', 'unverified') in ['approved', 'Approved', 'APPROVED', 'verified', 'Verified', 'VERIFIED'];
     }
 
     function isDocAdminApproved(doc) {
-      return doc.get('adminApprovalStatus', 'pending') in ['approved', 'Approved', 'APPROVED'] ||
+      return doc.get('adminApprovalStatus', 'pending') in ['approved', 'Approved', 'APPROVED', 'active', 'Active', 'ACTIVE'] ||
         doc.get('adminApproved', false) == true ||
-        doc.get('kycAdminApprovalStatus', 'pending') in ['approved', 'Approved', 'APPROVED'] ||
+        doc.get('kycAdminApprovalStatus', 'pending') in ['approved', 'Approved', 'APPROVED', 'active', 'Active', 'ACTIVE'] ||
         doc.get('kycAdminApproved', false) == true ||
-        doc.get('kybAdminApprovalStatus', 'pending') in ['approved', 'Approved', 'APPROVED'] ||
+        doc.get('kybAdminApprovalStatus', 'pending') in ['approved', 'Approved', 'APPROVED', 'active', 'Active', 'ACTIVE'] ||
         doc.get('kybAdminApproved', false) == true;
     }
 
@@ -1510,8 +1510,9 @@ service cloud.firestore {
 
     function isBookingUnassigned(b) {
       return isBookingOpenStatus(b) &&
-        (!('driverId' in b) || b.driverId == null || b.driverId in ['', 'null']) &&
-        (!('assignedDriverId' in b) || b.assignedDriverId == null || b.assignedDriverId in ['', 'null']);
+        (!('driverId' in b) || b.get('driverId', null) == null || b.get('driverId', '') in ['', 'null']) &&
+        (!('assignedDriverId' in b) || b.get('assignedDriverId', null) == null || b.get('assignedDriverId', '') in ['', 'null']) &&
+        (!('driver_id' in b) || b.get('driver_id', null) == null || b.get('driver_id', '') in ['', 'null']);
     }
 
     function isAssignedDriverOrCompany(b) {
@@ -1539,7 +1540,7 @@ service cloud.firestore {
         'paymentStatus', 'paidOnline', 'paymentReference', 'paymentChannel',
         'paymentNetwork', 'paymentPhone', 'paidAmountGhs', 'paidAmountUsd',
         'paidByUserId', 'paidAt', 'driverPayoutStatus',
-        'driverId', 'driverName', 'driverPhone', 'vehiclePlate', 'vehicleModel', 'driverRating',
+        'driverId', 'driverName', 'driverPhone', 'driverImage', 'driverProfilePicture', 'vehiclePlate', 'vehicleModel', 'driverRating',
         'chatSessionId', 'inventory', 'stops', 'updatedAt', 'createdAt',
         // Preserved server/driver audit fields when editing an existing released pending booking
         'lastDriverCancelledAt', 'driverCancellationCount', 'driver',
@@ -1720,7 +1721,8 @@ service cloud.firestore {
       let next = request.resource.data;
       let allowedChanged = [
         'status', 'driverId', 'driver_id', 'assignedDriverId',
-        'driverName', 'driverPhone', 'vehiclePlate', 'vehicleModel', 'truckType',
+        'driverName', 'driverPhone', 'driverImage', 'driverProfilePicture',
+        'vehiclePlate', 'vehicleModel', 'truckType',
         'companyId', 'companyName', 'assignedTruckId',
         'driverRating', 'chatSessionId',
         'driverLocation', 'driverHeading', 'driverBearing', 'lastUpdated', 'updatedAt'
@@ -1733,6 +1735,8 @@ service cloud.firestore {
         next.get('driver_id', request.auth.uid) == request.auth.uid &&
         isOptionalString(next, 'driverName', 0, 120) &&
         isOptionalString(next, 'driverPhone', 0, 50) &&
+        isOptionalString(next, 'driverImage', 0, 5000) &&
+        isOptionalString(next, 'driverProfilePicture', 0, 5000) &&
         isOptionalString(next, 'vehiclePlate', 0, 50) &&
         isOptionalString(next, 'vehicleModel', 0, 120) &&
         isOptionalString(next, 'truckType', 0, 100) &&
@@ -1917,6 +1921,7 @@ service cloud.firestore {
       let releaseFields = [
         'status', 'driverId', 'driver_id', 'assignedDriverId', 'assignedTruckId',
         'companyId', 'companyName', 'driver', 'driverName', 'driverPhone',
+        'driverImage', 'driverProfilePicture',
         'vehiclePlate', 'vehicleModel', 'driverRating', 'chatSessionId',
         'lastDriverCancelledAt', 'driverCancellationCount', 'updatedAt'
       ];
@@ -1947,6 +1952,7 @@ service cloud.firestore {
       let changed = next.diff(resource.data).affectedKeys();
       return changed.hasOnly([
           'status', 'driverId', 'driverName', 'driverPhone',
+          'driverImage', 'driverProfilePicture',
           'vehiclePlate', 'vehicleModel', 'driverRating',
           'completedAt', 'updatedAt'
         ]) &&
@@ -1962,6 +1968,8 @@ service cloud.firestore {
         (!changed.hasAny(['driverId']) || isOptionalString(next, 'driverId', 0, 128)) &&
         (!changed.hasAny(['driverName']) || isOptionalString(next, 'driverName', 0, 120)) &&
         (!changed.hasAny(['driverPhone']) || isOptionalString(next, 'driverPhone', 0, 30)) &&
+        (!changed.hasAny(['driverImage']) || isOptionalString(next, 'driverImage', 0, 5000)) &&
+        (!changed.hasAny(['driverProfilePicture']) || isOptionalString(next, 'driverProfilePicture', 0, 5000)) &&
         (!changed.hasAny(['vehiclePlate']) || isOptionalString(next, 'vehiclePlate', 0, 30)) &&
         (!changed.hasAny(['vehicleModel']) || isOptionalString(next, 'vehicleModel', 0, 100)) &&
         (!changed.hasAny(['driverRating']) || isOptionalNum(next, 'driverRating', 0, 5)) &&

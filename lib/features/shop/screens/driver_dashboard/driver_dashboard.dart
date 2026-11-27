@@ -8,6 +8,7 @@ import 'package:google_maps_flutter/google_maps_flutter.dart';
 import 'package:iconsax/iconsax.dart';
 import '../../../../commons/widgets/appBar/notification_bell_icon.dart';
 import '../../../../utils/constants/colors.dart';
+import '../../../../utils/constants/map_styles.dart';
 import '../../../../utils/formatters/formatter.dart';
 import '../../../personalization/controllers/localization_controller.dart';
 import '../../controllers/driver/driver_dashboard_controller.dart';
@@ -2519,6 +2520,7 @@ class _StableDashboardMapState extends State<StableDashboardMap> {
 
   @override
   Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     return Obx(() {
       Set<Marker> currentMarkers;
       try {
@@ -2538,6 +2540,7 @@ class _StableDashboardMapState extends State<StableDashboardMap> {
 
       return GoogleMap(
         initialCameraPosition: _initialCameraPosition,
+        style: isDark ? AvailMapStyles.darkMapStyle : null,
         markers: currentMarkers,
         polylines: currentPolylines,
         trafficEnabled: trafficOn,

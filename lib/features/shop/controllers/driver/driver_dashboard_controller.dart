@@ -97,6 +97,7 @@ class DriverDashboardController extends GetxController {
   final Map<String, List<LatLng>> _lastApproachRoutePointsByBookingId = {};
   final Map<String, List<NavigationStep>> _lastApproachNavStepsByBookingId = {};
   bool _isRerouting = false;
+  DateTime? _lastRerouteTime;
   Timer? _dashboardAnimTimer;
 
   // In-memory route cache for ultra-fast instantaneous route rendering
@@ -370,6 +371,7 @@ class DriverDashboardController extends GetxController {
     required LatLng origin,
     required LatLng destination,
     List<LatLng> waypoints = const [],
+    bool includeAlternatives = true,
   }) async {
     // On Flutter Web, direct HTTP calls to maps.googleapis.com fail browser CORS.
     // Query the loaded Google Maps JS SDK (`google.maps.DirectionsService`) directly in the browser,
@@ -403,7 +405,11 @@ class DriverDashboardController extends GetxController {
     final sb = StringBuffer('https://maps.googleapis.com/maps/api/directions/json?');
     sb.write('origin=${origin.latitude},${origin.longitude}');
     sb.write('&destination=${destination.latitude},${destination.longitude}');
-    sb.write('&departure_time=now&traffic_model=best_guess&alternatives=true');
+    sb.write('&mode=driving');
+    sb.write('&departure_time=now&traffic_model=best_guess');
+    if (includeAlternatives && waypoints.isEmpty) {
+      sb.write('&alternatives=true');
+    }
     if (waypoints.isNotEmpty) {
       sb.write('&waypoints=optimize:false|');
       for (int i = 0; i < waypoints.length; i++) {
@@ -416,7 +422,7 @@ class DriverDashboardController extends GetxController {
     final url = Uri.parse(sb.toString());
 
     try {
-      final response = await http.get(url);
+      final response = await http.get(url).timeout(const Duration(seconds: 10));
       if (response.statusCode == 200) {
         final data = json.decode(response.body);
         if (data['status'] == 'OK' && data['routes'] != null) {
@@ -490,7 +496,13 @@ class DriverDashboardController extends GetxController {
                   }
 
                   if (stepPoints.length >= 2) {
-                    fullDetailedPoints.addAll(stepPoints);
+                    for (final pt in stepPoints) {
+                      if (fullDetailedPoints.isEmpty ||
+                          (fullDetailedPoints.last.latitude - pt.latitude).abs() > 0.000005 ||
+                          (fullDetailedPoints.last.longitude - pt.longitude).abs() > 0.000005) {
+                        fullDetailedPoints.add(pt);
+                      }
+                    }
                     int stepDist = step['distance']['value'] as int? ?? 0;
                     int stepDur = step['duration']['value'] as int? ?? 1;
                     double speedKmh = (stepDist / (stepDur > 0 ? stepDur : 1)) * 3.6;
@@ -524,7 +536,7 @@ class DriverDashboardController extends GetxController {
               }
             }
 
-            final List<LatLng> routePoints = fullDetailedPoints.isNotEmpty ? fullDetailedPoints : latLngs;
+            final List<LatLng> routePoints = fullDetailedPoints.length >= 2 ? fullDetailedPoints : latLngs;
 
             // Strictly verify that candidate route physically passes through all intermediate stops
             if (waypoints.isNotEmpty &&
@@ -532,8 +544,7 @@ class DriverDashboardController extends GetxController {
               continue;
             }
 
-            // Seamless Endpoint Snapping: Guarantee the polyline starts at origin and ends at destination
-            // Connects 100% cleanly without floating gaps, even if pins are located inside compounds/ports off-road.
+            // Keep route strictly on the road network
             WebRoadRoutingHelper.snapEndpoints(routePoints, origin, destination, segments);
 
             if (segments.isEmpty && routePoints.length >= 2) {
@@ -713,14 +724,22 @@ class DriverDashboardController extends GetxController {
           ? LatLng(booking.dropoffLocation!.latitude, booking.dropoffLocation!.longitude)
           : LatLng(pickup.latitude + 0.015, pickup.longitude + 0.015);
 
-      final driverToPickupCached = _routeCache[_getCacheKey(driverPos, pickup)] ??
-          (_lastApproachRoutePoints.isNotEmpty ? _lastApproachRoutePoints : [driverPos, pickup]);
+      final rPoints = selectedRoute.points;
+      final LatLng snappedPickup = rPoints.isNotEmpty ? rPoints.first : pickup;
+      final LatLng snappedDropoff = rPoints.isNotEmpty ? rPoints.last : dropoff;
+
+      final driverToPickupCached = _routeCache[_getCacheKey(driverPos, snappedPickup)] ??
+          _routeCache[_getCacheKey(driverPos, pickup)] ??
+          (_lastApproachRoutePointsByBookingId[booking.id] ??
+              (_lastApproachRoutePoints.isNotEmpty ? _lastApproachRoutePoints : [driverPos, snappedPickup]));
 
       _updateMultiRoutePolylinesAndInfo(
         booking: booking,
         driverPos: driverPos,
-        pickup: pickup,
-        dropoff: dropoff,
+        pickup: snappedPickup,
+        dropoff: snappedDropoff,
+        rawPickup: pickup,
+        rawDropoff: dropoff,
         driverToPickupPoints: driverToPickupCached,
         realRoutes: realRouteResults,
         updateCamera: false,
@@ -2169,9 +2188,18 @@ class DriverDashboardController extends GetxController {
 
   void _drawActiveTaskRouteOnMap(BookingModel booking) async {
     final driverPos = currentPosition.value ?? const LatLng(5.6037, -0.1870);
-    final pickup = (booking.pickupLocation != null && booking.pickupLocation!.latitude != 0)
+    final rawPickup = (booking.pickupLocation != null && booking.pickupLocation!.latitude != 0)
         ? LatLng(booking.pickupLocation!.latitude, booking.pickupLocation!.longitude)
         : driverPos;
+
+    LatLng pickup = rawPickup;
+    if (realRouteResults.isNotEmpty) {
+      final selIdx = selectedRouteOption.value.clamp(0, realRouteResults.length - 1);
+      final rPoints = realRouteResults[selIdx].points;
+      if (rPoints.isNotEmpty) {
+        pickup = rPoints.first;
+      }
+    }
 
     if (customDriverMarkerIcon == null) {
       customDriverMarkerIcon = await _buildDriverLocationMarker();
@@ -2309,6 +2337,8 @@ class DriverDashboardController extends GetxController {
         return;
       }
 
+      final String profilePic = (driver?.profilePicture ?? '').trim();
+
       await bookingRepo.acceptBooking(
         booking,
         driverId,
@@ -2317,6 +2347,7 @@ class DriverDashboardController extends GetxController {
         driver?.licensePlate ?? 'N/A',
         driver?.vehicleModel ?? driver?.vehicleType ?? 'Truck',
         rating: driver?.rating ?? 5.0,
+        driverImage: profilePic,
       );
 
       // Instantly trigger ActiveJobsController to load accepted job
@@ -2381,18 +2412,29 @@ class DriverDashboardController extends GetxController {
               ),
               const SizedBox(height: 18),
               Container(
-                padding: const EdgeInsets.all(14),
+                width: 68,
+                height: 68,
                 decoration: BoxDecoration(
-                  color: const Color(0xFF10B981).withValues(alpha: 0.14),
+                  color: const Color(0xFF10B981).withValues(alpha: 0.15),
                   shape: BoxShape.circle,
                 ),
-                child: const Icon(
-                  Iconsax.tick_circle5,
-                  color: Color(0xFF10B981),
-                  size: 36,
+                child: Center(
+                  child: Container(
+                    width: 44,
+                    height: 44,
+                    decoration: const BoxDecoration(
+                      color: Color(0xFF10B981),
+                      shape: BoxShape.circle,
+                    ),
+                    child: const Icon(
+                      Icons.check_rounded,
+                      color: Colors.white,
+                      size: 26,
+                    ),
+                  ),
                 ),
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: 14),
               Text(
                 'Freight Job Confirmed! 🚚',
                 style: TextStyle(
@@ -2423,7 +2465,7 @@ class DriverDashboardController extends GetxController {
                         startInAppNavigation(booking);
                       },
                       icon: const Icon(Iconsax.routing,
-                          size: 16, color: Color(0xFF0284C7)),
+                          size: 18, color: Color(0xFF0284C7)),
                       label: Text(
                         'Start 3D Nav',
                         style: TextStyle(
@@ -2571,13 +2613,25 @@ class DriverDashboardController extends GetxController {
     if (isCompanyDriver) {
       if (activeTasks.isNotEmpty) {
         final booking = selectedBooking.value ?? activeTasks.first;
-        final LatLng pickup = (booking.pickupLocation != null && booking.pickupLocation!.latitude != 0)
+        final LatLng rawPickup = (booking.pickupLocation != null && booking.pickupLocation!.latitude != 0)
             ? LatLng(booking.pickupLocation!.latitude, booking.pickupLocation!.longitude)
             : (currentPosition.value ?? const LatLng(5.6037, -0.1870));
 
-        final LatLng dropoff = (booking.dropoffLocation != null && booking.dropoffLocation!.latitude != 0)
+        final LatLng rawDropoff = (booking.dropoffLocation != null && booking.dropoffLocation!.latitude != 0)
             ? LatLng(booking.dropoffLocation!.latitude, booking.dropoffLocation!.longitude)
-            : LatLng(pickup.latitude + 0.015, pickup.longitude + 0.015);
+            : LatLng(rawPickup.latitude + 0.015, rawPickup.longitude + 0.015);
+
+        // Snap Pickup & Dropoff markers to the exact endpoints of the calculated road route
+        LatLng pickup = rawPickup;
+        LatLng dropoff = rawDropoff;
+        if (realRouteResults.isNotEmpty) {
+          final selIdx = selectedRouteOption.value.clamp(0, realRouteResults.length - 1);
+          final rPoints = realRouteResults[selIdx].points;
+          if (rPoints.isNotEmpty) {
+            pickup = rPoints.first;
+            dropoff = rPoints.last;
+          }
+        }
 
         newMarkers['${booking.id}_pickup'] = Marker(
           markerId: MarkerId('${booking.id}_pickup'),
@@ -2595,11 +2649,19 @@ class DriverDashboardController extends GetxController {
           anchor: pinAnchor,
         );
 
-        // Add intermediate stops if present
+        // Add intermediate stops if present, snapped directly to the road route polyline
         for (int sIdx = 0; sIdx < booking.stops.length; sIdx++) {
           final stop = booking.stops[sIdx];
           if (stop['lat'] != null && stop['lng'] != null) {
-            final stopPos = LatLng((stop['lat'] as num).toDouble(), (stop['lng'] as num).toDouble());
+            final rawStopPos = LatLng((stop['lat'] as num).toDouble(), (stop['lng'] as num).toDouble());
+            LatLng stopPos = rawStopPos;
+            if (realRouteResults.isNotEmpty) {
+              final selIdx = selectedRouteOption.value.clamp(0, realRouteResults.length - 1);
+              final rPoints = realRouteResults[selIdx].points;
+              if (rPoints.length >= 2) {
+                stopPos = _findClosestPointOnPolyline(rawStopPos, rPoints);
+              }
+            }
             final stopIcon = await buildStopMarkerIcon(sIdx + 1);
             newMarkers['${booking.id}_stop_$sIdx'] = Marker(
               markerId: MarkerId('${booking.id}_stop_$sIdx'),
@@ -2668,13 +2730,25 @@ class DriverDashboardController extends GetxController {
     // 3. IF A JOB IS SELECTED (Regular / Owner Driver): Show Selected Pickup, Dropoff & Route Callout Badges
     if (selectedBooking.value != null) {
       final booking = selectedBooking.value!;
-      final LatLng pickup = (booking.pickupLocation != null && booking.pickupLocation!.latitude != 0)
+      final LatLng rawPickup = (booking.pickupLocation != null && booking.pickupLocation!.latitude != 0)
           ? LatLng(booking.pickupLocation!.latitude, booking.pickupLocation!.longitude)
           : (currentPosition.value ?? const LatLng(5.6037, -0.1870));
 
-      final LatLng dropoff = (booking.dropoffLocation != null && booking.dropoffLocation!.latitude != 0)
+      final LatLng rawDropoff = (booking.dropoffLocation != null && booking.dropoffLocation!.latitude != 0)
           ? LatLng(booking.dropoffLocation!.latitude, booking.dropoffLocation!.longitude)
-          : LatLng(pickup.latitude + 0.015, pickup.longitude + 0.015);
+          : LatLng(rawPickup.latitude + 0.015, rawPickup.longitude + 0.015);
+
+      // Snap Pickup & Dropoff markers to the exact endpoints of the calculated road route
+      LatLng pickup = rawPickup;
+      LatLng dropoff = rawDropoff;
+      if (realRouteResults.isNotEmpty) {
+        final selIdx = selectedRouteOption.value.clamp(0, realRouteResults.length - 1);
+        final rPoints = realRouteResults[selIdx].points;
+        if (rPoints.isNotEmpty) {
+          pickup = rPoints.first;
+          dropoff = rPoints.last;
+        }
+      }
 
       newMarkers['${booking.id}_pickup'] = Marker(
         markerId: MarkerId('${booking.id}_pickup'),
@@ -2692,11 +2766,19 @@ class DriverDashboardController extends GetxController {
         anchor: pinAnchor,
       );
 
-      // Add intermediate stops if present
+      // Add intermediate stops if present, snapped directly to the road route polyline
       for (int sIdx = 0; sIdx < booking.stops.length; sIdx++) {
         final stop = booking.stops[sIdx];
         if (stop['lat'] != null && stop['lng'] != null) {
-          final stopPos = LatLng((stop['lat'] as num).toDouble(), (stop['lng'] as num).toDouble());
+          final rawStopPos = LatLng((stop['lat'] as num).toDouble(), (stop['lng'] as num).toDouble());
+          LatLng stopPos = rawStopPos;
+          if (realRouteResults.isNotEmpty) {
+            final selIdx = selectedRouteOption.value.clamp(0, realRouteResults.length - 1);
+            final rPoints = realRouteResults[selIdx].points;
+            if (rPoints.length >= 2) {
+              stopPos = _findClosestPointOnPolyline(rawStopPos, rPoints);
+            }
+          }
           final stopIcon = await buildStopMarkerIcon(sIdx + 1);
           newMarkers['${booking.id}_stop_$sIdx'] = Marker(
             markerId: MarkerId('${booking.id}_stop_$sIdx'),
@@ -2764,6 +2846,28 @@ class DriverDashboardController extends GetxController {
     return WebRoadRoutingHelper.buildCacheKey(origin, destination, waypoints);
   }
 
+  /// Finds the closest projected point on a polyline for a given target coordinate
+  LatLng _findClosestPointOnPolyline(LatLng target, List<LatLng> polyline) {
+    if (polyline.isEmpty) return target;
+    if (polyline.length == 1) return polyline.first;
+
+    double minDist = double.infinity;
+    LatLng closest = polyline.first;
+
+    for (int i = 0; i < polyline.length - 1; i++) {
+      final proj = _projectPointOntoSegment(target, polyline[i], polyline[i + 1]);
+      final d = Geolocator.distanceBetween(
+        target.latitude, target.longitude,
+        proj.latitude, proj.longitude,
+      );
+      if (d < minDist) {
+        minDist = d;
+        closest = proj;
+      }
+    }
+    return minDist <= 250.0 ? closest : target;
+  }
+
   /// Calculates perpendicular projection of point P onto segment AB
   LatLng _projectPointOntoSegment(LatLng P, LatLng A, LatLng B) {
     final double ax = A.longitude;
@@ -2802,7 +2906,7 @@ class DriverDashboardController extends GetxController {
     return minDist;
   }
 
-  /// Smart Snap-To-Road Approach Points (Follows exact road geometry, no lines through buildings)
+  /// Smart Snap-To-Road Approach Points (Follows exact road geometry, never cuts through buildings)
   List<LatLng> _getSmartApproachPoints(BookingModel booking, LatLng driverPos, LatLng pickup, [List<LatLng>? fallbackPoints]) {
     final cached = (fallbackPoints != null && fallbackPoints.length >= 2)
         ? fallbackPoints
@@ -2810,7 +2914,7 @@ class DriverDashboardController extends GetxController {
     if (cached.length >= 2) {
       int bestSegmentIndex = 0;
       double minPerpDist = double.infinity;
-      LatLng bestSnapPoint = driverPos;
+      LatLng bestSnapPoint = cached.first;
 
       for (int i = 0; i < cached.length - 1; i++) {
         final projected = _projectPointOntoSegment(driverPos, cached[i], cached[i + 1]);
@@ -2825,13 +2929,17 @@ class DriverDashboardController extends GetxController {
         }
       }
 
-      final remainingWaypoints = cached.skip(bestSegmentIndex + 1).toList();
-      if (remainingWaypoints.isNotEmpty) {
-        // Only snap to the segment projection if driver is within 25m of the street
-        final startPoint = minPerpDist <= 25 ? bestSnapPoint : driverPos;
-        return [startPoint, ...remainingWaypoints];
+      // If driver is actively driving on or along the road route (<= 35m)
+      if (minPerpDist <= 35.0) {
+        final remaining = cached.sublist(bestSegmentIndex + 1);
+        if (remaining.isNotEmpty) {
+          return [driverPos, bestSnapPoint, ...remaining];
+        }
+        return [driverPos, bestSnapPoint, cached.last];
       }
-      return cached;
+
+      // If driver is in a parking spot or diverted, keep the full road route from cached
+      return [driverPos, ...cached];
     }
     return [driverPos, pickup];
   }
@@ -2998,23 +3106,38 @@ class DriverDashboardController extends GetxController {
     polylines.clear();
 
     try {
-      // 1. Fetch Approach Segment Directions (Driver -> Pickup) with Step-by-Step Instructions
-      final approachDirections = await fetchRealGoogleDirectionsWithTraffic(origin: driverPos, destination: pickup);
-      final List<LatLng> driverToPickupRoad;
-      if (approachDirections.isNotEmpty) {
-        driverToPickupRoad = approachDirections.first.points;
-        _lastApproachRoutePointsByBookingId[booking.id] = driverToPickupRoad;
-        _lastApproachNavStepsByBookingId[booking.id] = approachDirections.first.navSteps;
-      } else {
-        driverToPickupRoad = await _fetchRoutePoints(driverPos, pickup, bookingId: booking.id);
-      }
-
-      // 2. Fetch REAL Google Directions API with departure_time=now for Live Traffic with intermediate waypoints
-      final realDirections = await fetchRealGoogleDirectionsWithTraffic(
+      // 1. Fetch Cargo Route & Approach Route concurrently for optimal network speed
+      final cargoFuture = fetchRealGoogleDirectionsWithTraffic(
         origin: pickup,
         destination: dropoff,
         waypoints: waypointsList,
+        includeAlternatives: true,
       );
+      final approachFuture = fetchRealGoogleDirectionsWithTraffic(
+        origin: driverPos,
+        destination: pickup,
+        includeAlternatives: false,
+      );
+
+      final results = await Future.wait([cargoFuture, approachFuture]);
+      final realDirections = results[0];
+      final approachDirections = results[1];
+
+      // Exact snapped road endpoints from calculated route
+      final LatLng snappedPickup = realDirections.isNotEmpty ? realDirections.first.points.first : pickup;
+      final LatLng snappedDropoff = realDirections.isNotEmpty ? realDirections.first.points.last : dropoff;
+
+      final List<LatLng> driverToPickupRoad;
+      if (approachDirections.isNotEmpty) {
+        driverToPickupRoad = approachDirections.first.points;
+        if (driverToPickupRoad.isNotEmpty) {
+          driverToPickupRoad[driverToPickupRoad.length - 1] = snappedPickup;
+        }
+        _lastApproachRoutePointsByBookingId[booking.id] = driverToPickupRoad;
+        _lastApproachNavStepsByBookingId[booking.id] = approachDirections.first.navSteps;
+      } else {
+        driverToPickupRoad = await _fetchRoutePoints(driverPos, snappedPickup, bookingId: booking.id);
+      }
 
       if (realDirections.isNotEmpty) {
         realRouteResults.value = realDirections;
@@ -3023,8 +3146,10 @@ class DriverDashboardController extends GetxController {
         _updateMultiRoutePolylinesAndInfo(
           booking: booking,
           driverPos: driverPos,
-          pickup: pickup,
-          dropoff: dropoff,
+          pickup: snappedPickup,
+          dropoff: snappedDropoff,
+          rawPickup: pickup,
+          rawDropoff: dropoff,
           driverToPickupPoints: driverToPickupRoad,
           realRoutes: realDirections,
         );
@@ -3036,31 +3161,54 @@ class DriverDashboardController extends GetxController {
           waypoints: waypointsList,
           bookingId: booking.id,
         );
-        _updateRoutePolylinesAndInfo(booking, driverPos, pickup, dropoff, driverToPickupRoad, fallbackPickupDropoff);
+        final LatLng fallbackSnappedPickup = fallbackPickupDropoff.isNotEmpty ? fallbackPickupDropoff.first : pickup;
+        final LatLng fallbackSnappedDropoff = fallbackPickupDropoff.isNotEmpty ? fallbackPickupDropoff.last : dropoff;
+        _updateRoutePolylinesAndInfo(
+          booking,
+          driverPos,
+          fallbackSnappedPickup,
+          fallbackSnappedDropoff,
+          driverToPickupRoad,
+          fallbackPickupDropoff,
+          rawPickup: pickup,
+          rawDropoff: dropoff,
+        );
       }
     } catch (_) {
       // Offline / Network Fallback: Generate curved road fallback polylines so route is never blank
-      final fallbackApproach = await _fetchRoutePoints(driverPos, pickup, bookingId: booking.id);
       final fallbackCargo = await _fetchRoutePoints(
         pickup,
         dropoff,
         waypoints: waypointsList,
         bookingId: booking.id,
       );
-      _updateRoutePolylinesAndInfo(booking, driverPos, pickup, dropoff, fallbackApproach, fallbackCargo);
+      final LatLng fallbackSnappedPickup = fallbackCargo.isNotEmpty ? fallbackCargo.first : pickup;
+      final LatLng fallbackSnappedDropoff = fallbackCargo.isNotEmpty ? fallbackCargo.last : dropoff;
+      final fallbackApproach = await _fetchRoutePoints(driverPos, fallbackSnappedPickup, bookingId: booking.id);
+      _updateRoutePolylinesAndInfo(
+        booking,
+        driverPos,
+        fallbackSnappedPickup,
+        fallbackSnappedDropoff,
+        fallbackApproach,
+        fallbackCargo,
+        rawPickup: pickup,
+        rawDropoff: dropoff,
+      );
     } finally {
       isFetchingRoute.value = false;
     }
   }
 
   /// Render Multi-Layered Primary & Alternative Route Polylines SEGMENTED BY TRAFFIC (Just Like Native Google Maps!)
-  /// Render Multi-Layered Primary & Alternative Route Polylines
   /// Ensures the active Driver -> Pickup route always sits ON TOP during approach phase
   void _updateMultiRoutePolylinesAndInfo({
     required BookingModel booking,
     required LatLng driverPos,
     required LatLng pickup,
     required LatLng dropoff,
+    LatLng? rawPickup,
+    LatLng? rawDropoff,
     required List<LatLng> driverToPickupPoints,
     required List<RealRouteResult> realRoutes,
     bool updateCamera = true,
@@ -3078,7 +3226,9 @@ class DriverDashboardController extends GetxController {
     final normStatus = _normalizeTaskStatus(booking.status);
     final isHeadingToPickup = (normStatus == 'en_route_pickup' || normStatus == 'arrived_pickup');
 
-    final List<LatLng> approachPoints = _getSmartApproachPoints(booking, driverPos, pickup, driverToPickupPoints);
+    final List<LatLng> approachPoints = (driverToPickupPoints.length >= 2)
+        ? driverToPickupPoints
+        : _getSmartApproachPoints(booking, driverPos, pickup);
 
     // 1. Driver -> Pickup Approach Segment (High-Precision Navigation Indigo/Cyan)
     // When driver is heading to pickup, the Pickup Approach Route MUST sit ON TOP (zIndex 25/26) of the Cargo Route!
@@ -3092,7 +3242,7 @@ class DriverDashboardController extends GetxController {
           polylineId: PolylineId('casing_driver_pickup_${booking.id}'),
           points: approachPoints,
           color: isHeadingToPickup ? const Color(0xFF0F172A) : const Color(0xFF0F172A).withValues(alpha: 0.6),
-          width: isHeadingToPickup ? 6 : 5,
+          width: isHeadingToPickup ? 8 : 6,
           zIndex: pickupCasingZ,
           jointType: JointType.round,
           startCap: Cap.roundCap,
@@ -3105,7 +3255,7 @@ class DriverDashboardController extends GetxController {
           polylineId: PolylineId('driver_pickup_${booking.id}'),
           points: approachPoints,
           color: isHeadingToPickup ? const Color(0xFF2563EB) : const Color(0xFF38BDF8), // Royal Blue when active, Sky Blue otherwise
-          width: isHeadingToPickup ? 4 : 3,
+          width: isHeadingToPickup ? 5 : 4,
           zIndex: pickupLineZ,
           jointType: JointType.round,
           startCap: Cap.roundCap,
@@ -3114,7 +3264,50 @@ class DriverDashboardController extends GetxController {
       );
     }
 
-    // 2. Render Selected Cargo Route (Pickup -> Dropoff) SEGMENTED BY TRAFFIC IN PIECES
+    // 2. Off-road dashed gate / walking access lines for properties set back from the road (Uber-Style)
+    if (rawPickup != null) {
+      final double distToRawPickup = Geolocator.distanceBetween(
+        pickup.latitude, pickup.longitude,
+        rawPickup.latitude, rawPickup.longitude,
+      );
+      if (distToRawPickup > 12.0) {
+        newPolylines.add(
+          Polyline(
+            polylineId: PolylineId('pickup_access_${booking.id}'),
+            points: [pickup, rawPickup],
+            color: const Color(0xFF10B981).withValues(alpha: 0.70),
+            width: 3,
+            patterns: [PatternItem.dash(10), PatternItem.gap(6)],
+            startCap: Cap.roundCap,
+            endCap: Cap.roundCap,
+            zIndex: 10,
+          ),
+        );
+      }
+    }
+
+    if (rawDropoff != null) {
+      final double distToRawDropoff = Geolocator.distanceBetween(
+        dropoff.latitude, dropoff.longitude,
+        rawDropoff.latitude, rawDropoff.longitude,
+      );
+      if (distToRawDropoff > 12.0) {
+        newPolylines.add(
+          Polyline(
+            polylineId: PolylineId('dropoff_access_${booking.id}'),
+            points: [dropoff, rawDropoff],
+            color: const Color(0xFFEF4444).withValues(alpha: 0.70),
+            width: 3,
+            patterns: [PatternItem.dash(10), PatternItem.gap(6)],
+            startCap: Cap.roundCap,
+            endCap: Cap.roundCap,
+            zIndex: 10,
+          ),
+        );
+      }
+    }
+
+    // 3. Render Selected Cargo Route (Pickup -> Dropoff) SEGMENTED BY TRAFFIC IN PIECES
     // When heading to pickup, Cargo Route zIndex is 5/6+s (drawn BELOW active pickup approach route).
     // When in transit, Cargo Route zIndex is 25/26+s (drawn ON TOP as primary active route).
     final cargoCasingZ = isHeadingToPickup ? 5 : 25;
@@ -3131,7 +3324,7 @@ class DriverDashboardController extends GetxController {
             polylineId: PolylineId('casing_real_route_$i'),
             points: route.points,
             color: const Color(0xFF0F172A),
-            width: isHeadingToPickup ? 5 : 6,
+            width: isHeadingToPickup ? 6 : 8,
             zIndex: cargoCasingZ,
             jointType: JointType.round,
             startCap: Cap.roundCap,
@@ -3148,7 +3341,7 @@ class DriverDashboardController extends GetxController {
                 polylineId: PolylineId('active_segment_${i}_$s'),
                 points: seg.points,
                 color: isHeadingToPickup ? seg.color.withValues(alpha: 0.85) : seg.color,
-                width: isHeadingToPickup ? 3 : 4,
+                width: isHeadingToPickup ? 4 : 5,
                 zIndex: cargoSegmentBaseZ + s,
                 jointType: JointType.round,
                 startCap: Cap.roundCap,
@@ -3166,7 +3359,7 @@ class DriverDashboardController extends GetxController {
             polylineId: PolylineId('real_route_$i'),
             points: route.points,
             color: const Color(0xFF64748B).withValues(alpha: 0.55),
-            width: 3,
+            width: 4,
             zIndex: 2,
             jointType: JointType.round,
             consumeTapEvents: true,
@@ -3198,6 +3391,8 @@ class DriverDashboardController extends GetxController {
     LatLng dropoff,
     List<LatLng> driverToPickupPoints,
     List<LatLng> pickupToDropoffPoints, {
+    LatLng? rawPickup,
+    LatLng? rawDropoff,
     bool updateCamera = true,
   }) {
     double driverToPickupDist = _calculatePolylineDistance(driverToPickupPoints);
@@ -3224,7 +3419,7 @@ class DriverDashboardController extends GetxController {
           polylineId: PolylineId('casing_driver_pickup_${booking.id}'),
           points: driverToPickupPoints,
           color: isHeadingToPickup ? const Color(0xFF0F172A) : const Color(0xFF0F172A).withValues(alpha: 0.6),
-          width: isHeadingToPickup ? 6 : 5,
+          width: isHeadingToPickup ? 8 : 6,
           zIndex: pickupCasingZ,
           jointType: JointType.round,
           startCap: Cap.roundCap,
@@ -3236,13 +3431,56 @@ class DriverDashboardController extends GetxController {
           polylineId: PolylineId('driver_pickup_${booking.id}'),
           points: driverToPickupPoints,
           color: isHeadingToPickup ? const Color(0xFF2563EB) : const Color(0xFF38BDF8),
-          width: isHeadingToPickup ? 4 : 3,
+          width: isHeadingToPickup ? 5 : 4,
           zIndex: pickupLineZ,
           jointType: JointType.round,
           startCap: Cap.roundCap,
           endCap: Cap.roundCap,
         ),
       );
+    }
+
+    // Off-road dashed gate / walking access lines for properties set back from the road (Uber-Style)
+    if (rawPickup != null) {
+      final double distToRawPickup = Geolocator.distanceBetween(
+        pickup.latitude, pickup.longitude,
+        rawPickup.latitude, rawPickup.longitude,
+      );
+      if (distToRawPickup > 12.0) {
+        newPolylines.add(
+          Polyline(
+            polylineId: PolylineId('pickup_access_${booking.id}'),
+            points: [pickup, rawPickup],
+            color: const Color(0xFF10B981).withValues(alpha: 0.70),
+            width: 3,
+            patterns: [PatternItem.dash(10), PatternItem.gap(6)],
+            startCap: Cap.roundCap,
+            endCap: Cap.roundCap,
+            zIndex: 10,
+          ),
+        );
+      }
+    }
+
+    if (rawDropoff != null) {
+      final double distToRawDropoff = Geolocator.distanceBetween(
+        dropoff.latitude, dropoff.longitude,
+        rawDropoff.latitude, rawDropoff.longitude,
+      );
+      if (distToRawDropoff > 12.0) {
+        newPolylines.add(
+          Polyline(
+            polylineId: PolylineId('dropoff_access_${booking.id}'),
+            points: [dropoff, rawDropoff],
+            color: const Color(0xFFEF4444).withValues(alpha: 0.70),
+            width: 3,
+            patterns: [PatternItem.dash(10), PatternItem.gap(6)],
+            startCap: Cap.roundCap,
+            endCap: Cap.roundCap,
+            zIndex: 10,
+          ),
+        );
+      }
     }
 
     if (pickupToDropoffPoints.length >= 2) {
@@ -3254,7 +3492,7 @@ class DriverDashboardController extends GetxController {
           polylineId: PolylineId('casing_primary_route_${booking.id}'),
           points: pickupToDropoffPoints,
           color: const Color(0xFF0F172A),
-          width: isHeadingToPickup ? 5 : 6,
+          width: isHeadingToPickup ? 6 : 8,
           zIndex: cargoCasingZ,
           jointType: JointType.round,
           startCap: Cap.roundCap,
@@ -3266,7 +3504,7 @@ class DriverDashboardController extends GetxController {
           polylineId: PolylineId('primary_route_${booking.id}'),
           points: pickupToDropoffPoints,
           color: const Color(0xFF10B981), // Emerald Green Default
-          width: isHeadingToPickup ? 3 : 4,
+          width: isHeadingToPickup ? 4 : 5,
           zIndex: cargoLineZ,
           jointType: JointType.round,
           startCap: Cap.roundCap,
@@ -3493,12 +3731,19 @@ class DriverDashboardController extends GetxController {
 
         if (distFromLastPolyline >= 20.0 && realRouteResults.isNotEmpty) {
           _lastPolylineUpdatePos = newPos;
-          final smartApproach = _getSmartApproachPoints(booking, newPos, pickup);
+          final selIdx = selectedRouteOption.value.clamp(0, realRouteResults.length - 1);
+          final rPoints = realRouteResults[selIdx].points;
+          final LatLng snappedPickup = rPoints.isNotEmpty ? rPoints.first : pickup;
+          final LatLng snappedDropoff = rPoints.isNotEmpty ? rPoints.last : dropoff;
+
+          final smartApproach = _getSmartApproachPoints(booking, newPos, snappedPickup);
           _updateMultiRoutePolylinesAndInfo(
             booking: booking,
             driverPos: newPos,
-            pickup: pickup,
-            dropoff: dropoff,
+            pickup: snappedPickup,
+            dropoff: snappedDropoff,
+            rawPickup: pickup,
+            rawDropoff: dropoff,
             driverToPickupPoints: smartApproach,
             realRoutes: realRouteResults,
             updateCamera: false,
@@ -3509,15 +3754,37 @@ class DriverDashboardController extends GetxController {
         if (isNavigating.value && distMoved >= 5.0) {
           final cachedApproach = _lastApproachRoutePointsByBookingId[booking.id] ?? _lastApproachRoutePoints;
           if (cachedApproach.length >= 2) {
+            final double distToPickup = Geolocator.distanceBetween(
+              newPos.latitude,
+              newPos.longitude,
+              pickup.latitude,
+              pickup.longitude,
+            );
             double perpDist = _getPerpendicularDistanceToRoute(newPos, cachedApproach);
 
-            // If driver is > 45m off-route (clearly turned onto a completely different road): Reroute!
-            if (perpDist > 45 && !_isRerouting) {
+            final now = DateTime.now();
+            final hasReroutedRecently = _lastRerouteTime != null && now.difference(_lastRerouteTime!).inSeconds < 40;
+
+            // If driver is > 45m off-route and not already inside the pickup depot/compound (<= 140m), reroute
+            if (perpDist > 45 && !_isRerouting && !hasReroutedRecently && distToPickup > 140) {
               _isRerouting = true;
+              _lastRerouteTime = now;
               try {
-                final approachDirections = await fetchRealGoogleDirectionsWithTraffic(origin: newPos, destination: pickup);
+                final selIdx = selectedRouteOption.value.clamp(0, realRouteResults.length - 1);
+                final rPoints = realRouteResults[selIdx].points;
+                final LatLng snappedPickup = rPoints.isNotEmpty ? rPoints.first : pickup;
+                final LatLng snappedDropoff = rPoints.isNotEmpty ? rPoints.last : dropoff;
+
+                final approachDirections = await fetchRealGoogleDirectionsWithTraffic(
+                  origin: newPos,
+                  destination: snappedPickup,
+                  includeAlternatives: false,
+                );
                 if (approachDirections.isNotEmpty) {
                   final freshRoad = approachDirections.first.points;
+                  if (freshRoad.isNotEmpty) {
+                    freshRoad[freshRoad.length - 1] = snappedPickup;
+                  }
                   _lastApproachRoutePointsByBookingId[booking.id] = freshRoad;
                   _lastApproachNavStepsByBookingId[booking.id] = approachDirections.first.navSteps;
                   activeNavStepIndex.value = 0;
@@ -3527,8 +3794,10 @@ class DriverDashboardController extends GetxController {
                   _updateMultiRoutePolylinesAndInfo(
                     booking: booking,
                     driverPos: newPos,
-                    pickup: pickup,
-                    dropoff: dropoff,
+                    pickup: snappedPickup,
+                    dropoff: snappedDropoff,
+                    rawPickup: pickup,
+                    rawDropoff: dropoff,
                     driverToPickupPoints: freshRoad,
                     realRoutes: realRouteResults,
                     updateCamera: false,

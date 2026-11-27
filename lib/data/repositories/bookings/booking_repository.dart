@@ -420,8 +420,10 @@ class BookingRepository extends GetxController {
     String? assignedTruckId,
     String? assignedDriverId,
     String? truckType,
+    String? driverImage,
   }) async {
     final chatSessionId = '${driverId}_${DateTime.now().millisecondsSinceEpoch}';
+    final cleanImage = (driverImage ?? '').trim();
     try {
       await _db.collection('bookings').doc(booking.id).update({
         'status': 'confirmed',
@@ -430,6 +432,8 @@ class BookingRepository extends GetxController {
         'assignedDriverId': assignedDriverId ?? driverId,
         'driverName': driverName,
         'driverPhone': driverPhone,
+        if (cleanImage.isNotEmpty) 'driverImage': cleanImage,
+        if (cleanImage.isNotEmpty) 'driverProfilePicture': cleanImage,
         'vehiclePlate': plate,
         'vehicleModel': model,
         if (truckType != null && truckType.isNotEmpty) 'truckType': truckType,
@@ -446,6 +450,7 @@ class BookingRepository extends GetxController {
       booking.assignedDriverId = assignedDriverId ?? driverId;
       booking.driverName = driverName;
       booking.driverPhone = driverPhone;
+      booking.driverImage = cleanImage;
       booking.vehiclePlate = plate;
       booking.vehicleModel = model;
       booking.driverRating = rating;
@@ -878,6 +883,8 @@ class BookingRepository extends GetxController {
         'driver': FieldValue.delete(),
         'driverName': FieldValue.delete(),
         'driverPhone': FieldValue.delete(),
+        'driverImage': FieldValue.delete(),
+        'driverProfilePicture': FieldValue.delete(),
         'vehiclePlate': FieldValue.delete(),
         'vehicleModel': FieldValue.delete(),
         'driverRating': FieldValue.delete(),

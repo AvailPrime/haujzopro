@@ -14,6 +14,7 @@ class FleetDriverModel {
   String? currentBookingId;
   double rating;
   int completedTrips;
+  String profilePicture;
   DateTime? createdAt;
 
   FleetDriverModel({
@@ -30,6 +31,7 @@ class FleetDriverModel {
     this.currentBookingId,
     this.rating = 5.0,
     this.completedTrips = 0,
+    this.profilePicture = '',
     this.createdAt,
   });
 
@@ -51,6 +53,7 @@ class FleetDriverModel {
         'currentBookingId': currentBookingId,
         'rating': rating,
         'completedTrips': completedTrips,
+        'profilePicture': profilePicture,
         'createdAt': createdAt != null ? Timestamp.fromDate(createdAt!) : FieldValue.serverTimestamp(),
         'updatedAt': FieldValue.serverTimestamp(),
       };
@@ -81,6 +84,7 @@ class FleetDriverModel {
       currentBookingId: data['currentBookingId']?.toString(),
       rating: (data['rating'] as num?)?.toDouble() ?? 5.0,
       completedTrips: (data['completedTrips'] as num?)?.toInt() ?? 0,
+      profilePicture: (data['profilePicture'] ?? data['ProfilePicture'] ?? data['driverImage'] ?? '').toString(),
       createdAt: parseDate(data['createdAt']),
     );
   }

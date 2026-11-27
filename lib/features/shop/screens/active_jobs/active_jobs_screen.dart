@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:get_storage/get_storage.dart';
 import 'package:iconsax/iconsax.dart';
+import 'package:cached_network_image/cached_network_image.dart';
 import '../../../../commons/widgets/appBar/notification_bell_icon.dart';
 import '../../../../commons/widgets/drawer/web_drawer.dart';
 import '../../../../commons/widgets/layouts/site_layout.dart';
@@ -815,7 +816,22 @@ class _ActiveJobsScreenState extends State<ActiveJobsScreen>
                           const SizedBox(width: 8),
                           Text('•', style: TextStyle(color: isDark ? Colors.grey.shade600 : Colors.grey.shade400)),
                           const SizedBox(width: 8),
-                          const Icon(Iconsax.user, size: 13, color: Colors.blue),
+                          if (booking.driverImage != null &&
+                              booking.driverImage!.trim().isNotEmpty &&
+                              booking.driverImage!.trim().startsWith('http')) ...[
+                            ClipOval(
+                              child: CachedNetworkImage(
+                                imageUrl: booking.driverImage!.trim(),
+                                width: 15,
+                                height: 15,
+                                fit: BoxFit.cover,
+                                errorWidget: (_, __, ___) =>
+                                    const Icon(Iconsax.user, size: 13, color: Colors.blue),
+                              ),
+                            ),
+                          ] else ...[
+                            const Icon(Iconsax.user, size: 13, color: Colors.blue),
+                          ],
                           const SizedBox(width: 4),
                           Expanded(
                             child: Text(

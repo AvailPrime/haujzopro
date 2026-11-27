@@ -44,6 +44,7 @@ class BookingModel {
   String? driverId;
   String? driverName;
   String? driverPhone;
+  String? driverImage;
   String? vehiclePlate;
   String? vehicleModel;
   double? driverRating;
@@ -101,6 +102,7 @@ class BookingModel {
     this.driverId,
     this.driverName,
     this.driverPhone,
+    this.driverImage,
     this.vehiclePlate,
     this.vehicleModel,
     this.driverRating,
@@ -241,6 +243,8 @@ class BookingModel {
       'driverId': driverId,
       'driverName': driverName,
       'driverPhone': driverPhone,
+      if (driverImage != null && driverImage!.isNotEmpty) 'driverImage': driverImage,
+      if (driverImage != null && driverImage!.isNotEmpty) 'driverProfilePicture': driverImage,
       'vehiclePlate': vehiclePlate,
       'vehicleModel': vehicleModel,
       'driverRating': driverRating,
@@ -404,6 +408,14 @@ class BookingModel {
                   (data['driver'] is Map ? data['driver']['id']?.toString() : null),
         driverName: data['driverName']?.toString(),
         driverPhone: data['driverPhone']?.toString(),
+        driverImage: (data['driverImage'] ??
+                data['driverProfilePicture'] ??
+                data['driverPhotoUrl'] ??
+                (data['driver'] is Map
+                    ? (data['driver']['profilePicture'] ?? data['driver']['image'])
+                    : null) ??
+                '')
+            .toString(),
         vehiclePlate: data['vehiclePlate']?.toString(),
         vehicleModel: data['vehicleModel']?.toString(),
         driverRating: parseDouble(data['driverRating']),

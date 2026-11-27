@@ -1080,26 +1080,31 @@ class ActiveJobsController extends GetxController {
 
     if (defaultTargetPlatform == TargetPlatform.android) {
       locationSettings = AndroidSettings(
-        accuracy: highAccuracy ? LocationAccuracy.bestForNavigation : LocationAccuracy.medium,
-        distanceFilter: highAccuracy ? 0 : 10,
+        accuracy: highAccuracy ? LocationAccuracy.bestForNavigation : LocationAccuracy.high,
+        distanceFilter: highAccuracy ? 4 : 10,
         forceLocationManager: false,
-        intervalDuration: Duration(milliseconds: highAccuracy ? 300 : 2500),
+        intervalDuration: Duration(milliseconds: highAccuracy ? 1000 : 2500),
       );
     } else if (defaultTargetPlatform == TargetPlatform.iOS || defaultTargetPlatform == TargetPlatform.macOS) {
       locationSettings = AppleSettings(
-        accuracy: highAccuracy ? LocationAccuracy.bestForNavigation : LocationAccuracy.medium,
-        distanceFilter: highAccuracy ? 0 : 10,
+        accuracy: highAccuracy ? LocationAccuracy.bestForNavigation : LocationAccuracy.high,
+        distanceFilter: highAccuracy ? 4 : 10,
         activityType: ActivityType.automotiveNavigation,
       );
     } else {
       locationSettings = LocationSettings(
         accuracy: highAccuracy ? LocationAccuracy.high : LocationAccuracy.medium,
-        distanceFilter: highAccuracy ? 0 : 10,
+        distanceFilter: highAccuracy ? 4 : 10,
       );
     }
 
     _positionSubscription?.cancel();
     _positionSubscription = Geolocator.getPositionStream(locationSettings: locationSettings).listen((Position position) async {
+      // Ignore noisy/unreliable GPS readings (> 45m horizontal inaccuracy) that cause sudden route jumps
+      if (position.accuracy > 45 && driverLocation.value != null) {
+        return;
+      }
+
       final oldPos = driverLocation.value;
       final newPos = LatLng(position.latitude, position.longitude);
 
@@ -1107,17 +1112,17 @@ class ActiveJobsController extends GetxController {
           ? Geolocator.distanceBetween(oldPos.latitude, oldPos.longitude, newPos.latitude, newPos.longitude)
           : 0.0;
 
-      // Stationary noise filter: Freeze position and bearing when vehicle is stopped
-      if (distMoved < 0.8 && position.speed < 0.6 && oldPos != null) {
+      // Stationary noise filter: Freeze position, bearing, and route calculations when vehicle is stopped or jittering (< 3.0m or speed < 0.8 m/s)
+      if (oldPos != null && (distMoved < 3.0 || position.speed < 0.8)) {
         return;
       }
 
       driverLocation.value = newPos;
 
-      // Only update orientation bearing when actually moving (dist >= 1.5m or speed >= 0.6 m/s)
-      if (distMoved >= 1.5 || position.speed >= 0.6) {
+      // Only update orientation bearing when actually moving with clear displacement (dist >= 3.5m and speed >= 1.0 m/s)
+      if (distMoved >= 3.5 && position.speed >= 1.0) {
         double rawBearing = driverBearing.value;
-        if (position.heading > 0 && position.headingAccuracy > 0 && position.headingAccuracy < 45) {
+        if (position.heading > 0 && position.headingAccuracy > 0 && position.headingAccuracy < 35) {
           rawBearing = position.heading;
         } else if (oldPos != null) {
           rawBearing = Geolocator.bearingBetween(oldPos.latitude, oldPos.longitude, newPos.latitude, newPos.longitude);
@@ -1131,7 +1136,7 @@ class ActiveJobsController extends GetxController {
           final authRepo = Get.find<AuthenticationRepository>();
           authRepo.updateDriverLocation(
             GeoPoint(position.latitude, position.longitude),
-            heading: position.heading,
+            heading: driverBearing.value,
             activeBookingId: booking.id,
           );
         }
@@ -1165,42 +1170,92 @@ class ActiveJobsController extends GetxController {
           loadActiveJobRoute(booking, currentPos: newPos, updateCamera: false);
         }
       } else {
-        // Dynamically keep approach polyline connected to truck's exact live location on every tick
-        _renderActiveJobPolylinesFromCache(booking, selectedRouteOption.value);
+        final normStatus = getNormalizedStatus(booking.status);
+        final isHeadingToPickup = (normStatus == 'confirmed' || normStatus == 'onthewaytopickup');
 
         final pickup = (booking.pickupLocation != null && booking.pickupLocation!.latitude != 0)
             ? LatLng(booking.pickupLocation!.latitude, booking.pickupLocation!.longitude)
             : newPos;
 
-        final cachedApproach = _lastApproachRoutePointsByBookingId[booking.id] ?? _lastApproachRoutePoints;
-        final double perpDist = cachedApproach.length >= 2
-            ? _getPerpendicularDistanceToRoute(newPos, cachedApproach)
-            : double.infinity;
+        final distToPickup = Geolocator.distanceBetween(
+          newPos.latitude,
+          newPos.longitude,
+          pickup.latitude,
+          pickup.longitude,
+        );
 
-        final bool cooldownPassed = _lastRerouteTime == null ||
-            DateTime.now().difference(_lastRerouteTime!).inSeconds >= 5;
+        // Throttle polyline updates so the map doesn't flicker on every GPS tick (only update when moved >= 12m)
+        final distFromLastPolyline = _lastPolylineUpdatePos != null
+            ? Geolocator.distanceBetween(
+                _lastPolylineUpdatePos!.latitude,
+                _lastPolylineUpdatePos!.longitude,
+                newPos.latitude,
+                newPos.longitude,
+              )
+            : 100.0;
 
-        // Re-fetch high-detail road route if driver is > 35m off-route or no valid road geometry cached yet
-        if ((cachedApproach.length <= 2 || perpDist > 35) && !_isRerouting && cooldownPassed) {
-          _isRerouting = true;
-          _lastRerouteTime = DateTime.now();
-          try {
-            final approachDirs = await fetchRealGoogleDirectionsWithTraffic(origin: newPos, destination: pickup);
-            List<LatLng> freshApproach = approachDirs.isNotEmpty
-                ? approachDirs.first.points
-                : await _fetchRoutePoints(newPos, pickup, bookingId: booking.id);
-            if (freshApproach.length > 2) {
-              _lastApproachRoutePointsByBookingId[booking.id] = freshApproach;
-              _lastApproachRoutePoints = freshApproach;
-              _renderActiveJobPolylinesFromCache(booking, selectedRouteOption.value);
+        if (distFromLastPolyline >= 12.0) {
+          _lastPolylineUpdatePos = newPos;
+          _renderActiveJobPolylinesFromCache(booking, selectedRouteOption.value);
+        }
+
+        // Only evaluate Driver->Pickup approach rerouting when:
+        // 1. The trip is still in the approach phase (heading to pickup),
+        // 2. The truck is NOT already inside the immediate pickup compound/arrival zone (> 180m from pickup),
+        //    preventing Google Directions from snapping a nearby off-road/compound GPS point to a neighboring
+        //    street and drawing a huge 500m+ loop around the block every few seconds!
+        // 3. The truck is actively moving (speed >= 1.5 m/s and distMoved >= 8m) and clearly off-route (> 65m),
+        // 4. At least 45 seconds have passed since the last reroute check.
+        if (isHeadingToPickup && distToPickup > 180.0 && distMoved >= 8.0 && position.speed >= 1.5) {
+          final cachedApproach = _lastApproachRoutePointsByBookingId[booking.id] ?? _lastApproachRoutePoints;
+          final double perpDist = cachedApproach.length >= 2
+              ? _getPerpendicularDistanceToRoute(newPos, cachedApproach)
+              : double.infinity;
+
+          final bool cooldownPassed = _lastRerouteTime == null ||
+              DateTime.now().difference(_lastRerouteTime!).inSeconds >= 45;
+
+          if ((cachedApproach.length <= 2 || perpDist > 65.0) && !_isRerouting && cooldownPassed) {
+            _isRerouting = true;
+            _lastRerouteTime = DateTime.now();
+            try {
+              final approachDirs = await fetchRealGoogleDirectionsWithTraffic(origin: newPos, destination: pickup);
+              List<LatLng> freshApproach = approachDirs.isNotEmpty
+                  ? approachDirs.first.points
+                  : await _fetchRoutePoints(newPos, pickup, bookingId: booking.id);
+              if (freshApproach.length > 2) {
+                final double routeLen = _calculatePolylineDistanceMeters(freshApproach);
+                // Sanity check: When relatively close to pickup (< 600m), reject bizarre long detour loops (> 2.8x direct distance + 150m)
+                final bool isSensibleRoute = distToPickup > 600.0 || routeLen <= (distToPickup * 2.8 + 150.0);
+                if (isSensibleRoute) {
+                  _lastApproachRoutePointsByBookingId[booking.id] = freshApproach;
+                  _lastApproachRoutePoints = freshApproach;
+                  _lastPolylineUpdatePos = newPos;
+                  _renderActiveJobPolylinesFromCache(booking, selectedRouteOption.value);
+                }
+              }
+            } catch (_) {
+            } finally {
+              _isRerouting = false;
             }
-          } catch (_) {
-          } finally {
-            _isRerouting = false;
           }
         }
       }
     });
+  }
+
+  double _calculatePolylineDistanceMeters(List<LatLng> points) {
+    if (points.length < 2) return 0.0;
+    double total = 0.0;
+    for (int i = 0; i < points.length - 1; i++) {
+      total += Geolocator.distanceBetween(
+        points[i].latitude,
+        points[i].longitude,
+        points[i + 1].latitude,
+        points[i + 1].longitude,
+      );
+    }
+    return total;
   }
 
   void stopDetailLocationStream() {
@@ -1239,6 +1294,27 @@ class ActiveJobsController extends GetxController {
     return LatLng(ay + clampedT * dy, ax + clampedT * dx);
   }
 
+  LatLng _findClosestPointOnPolyline(LatLng target, List<LatLng> polyline) {
+    if (polyline.isEmpty) return target;
+    if (polyline.length == 1) return polyline.first;
+
+    double minDist = double.infinity;
+    LatLng closest = polyline.first;
+
+    for (int i = 0; i < polyline.length - 1; i++) {
+      final proj = _projectPointOntoSegment(target, polyline[i], polyline[i + 1]);
+      final d = Geolocator.distanceBetween(
+        target.latitude, target.longitude,
+        proj.latitude, proj.longitude,
+      );
+      if (d < minDist) {
+        minDist = d;
+        closest = proj;
+      }
+    }
+    return minDist <= 250.0 ? closest : target;
+  }
+
   double _getPerpendicularDistanceToRoute(LatLng driverPos, List<LatLng> route) {
     if (route.length < 2) return double.infinity;
 
@@ -1261,7 +1337,7 @@ class ActiveJobsController extends GetxController {
     if (cached.length >= 2) {
       int bestSegmentIndex = 0;
       double minPerpDist = double.infinity;
-      LatLng bestSnapPoint = driverPos;
+      LatLng bestSnapPoint = cached.first;
 
       for (int i = 0; i < cached.length - 1; i++) {
         final projected = _projectPointOntoSegment(driverPos, cached[i], cached[i + 1]);
@@ -1276,15 +1352,15 @@ class ActiveJobsController extends GetxController {
         }
       }
 
-      final remainingWaypoints = cached.skip(bestSegmentIndex + 1).toList();
-      if (remainingWaypoints.isNotEmpty) {
-        if (minPerpDist <= 35) {
-          return [bestSnapPoint, ...remainingWaypoints];
+      if (minPerpDist <= 35.0) {
+        final remaining = cached.sublist(bestSegmentIndex + 1);
+        if (remaining.isNotEmpty) {
+          return [driverPos, bestSnapPoint, ...remaining];
         }
-        // Even if the truck is > 35m off-road (e.g. parked inside a yard/depot),
-        // connect from driverPos onto the nearest road point and keep following the road route.
-        return [driverPos, bestSnapPoint, ...remainingWaypoints];
+        return [driverPos, bestSnapPoint, cached.last];
       }
+
+      return [driverPos, ...cached];
     }
     return [driverPos, pickup];
   }
@@ -1666,25 +1742,32 @@ class ActiveJobsController extends GetxController {
 
     final newPolylines = <Polyline>{};
     final liveDriverPos = driverLocation.value ?? const LatLng(5.6037, -0.1870);
-    final pickup = (booking.pickupLocation != null && booking.pickupLocation!.latitude != 0)
+    final rawPickup = (booking.pickupLocation != null && booking.pickupLocation!.latitude != 0)
         ? LatLng(booking.pickupLocation!.latitude, booking.pickupLocation!.longitude)
         : liveDriverPos;
+    final rawDropoff = (booking.dropoffLocation != null && booking.dropoffLocation!.latitude != 0)
+        ? LatLng(booking.dropoffLocation!.latitude, booking.dropoffLocation!.longitude)
+        : LatLng(rawPickup.latitude + 0.015, rawPickup.longitude + 0.015);
 
-    final List<LatLng> approachPoints = _getSmartApproachPoints(booking, liveDriverPos, pickup);
+    final activeRoute = realRouteResults[selectedIndex.clamp(0, realRouteResults.length - 1)];
+    final LatLng snappedPickup = activeRoute.points.isNotEmpty ? activeRoute.points.first : rawPickup;
+    final LatLng snappedDropoff = activeRoute.points.isNotEmpty ? activeRoute.points.last : rawDropoff;
+
+    final List<LatLng> approachPoints = _getSmartApproachPoints(booking, liveDriverPos, snappedPickup);
 
     final normStatus = getNormalizedStatus(booking.status);
     final isHeadingToPickup = (normStatus == 'confirmed' || normStatus == 'onthewaytopickup');
 
-    if (approachPoints.length >= 2) {
-      final pickupCasingZ = isHeadingToPickup ? 25 : 3;
-      final pickupLineZ = isHeadingToPickup ? 26 : 4;
+    if (isHeadingToPickup && approachPoints.length >= 2) {
+      const pickupCasingZ = 25;
+      const pickupLineZ = 26;
 
       newPolylines.add(
         Polyline(
           polylineId: PolylineId('casing_driver_pickup_${booking.id}'),
           points: approachPoints,
-          color: isHeadingToPickup ? const Color(0xFF0F172A) : const Color(0xFF0F172A).withValues(alpha: 0.6),
-          width: isHeadingToPickup ? 6 : 5,
+          color: const Color(0xFF0F172A),
+          width: 8,
           zIndex: pickupCasingZ,
           jointType: JointType.round,
           startCap: Cap.roundCap,
@@ -1695,12 +1778,51 @@ class ActiveJobsController extends GetxController {
         Polyline(
           polylineId: PolylineId('driver_pickup_${booking.id}'),
           points: approachPoints,
-          color: isHeadingToPickup ? const Color(0xFF2563EB) : const Color(0xFF38BDF8),
-          width: isHeadingToPickup ? 4 : 3,
+          color: const Color(0xFF2563EB),
+          width: 5,
           zIndex: pickupLineZ,
           jointType: JointType.round,
           startCap: Cap.roundCap,
           endCap: Cap.roundCap,
+        ),
+      );
+    }
+
+    // Access connectors for off-road compounds (Uber-Style)
+    final double distToRawPickup = Geolocator.distanceBetween(
+      snappedPickup.latitude, snappedPickup.longitude,
+      rawPickup.latitude, rawPickup.longitude,
+    );
+    if (distToRawPickup > 12.0) {
+      newPolylines.add(
+        Polyline(
+          polylineId: PolylineId('pickup_access_${booking.id}'),
+          points: [snappedPickup, rawPickup],
+          color: const Color(0xFF10B981).withValues(alpha: 0.70),
+          width: 3,
+          patterns: [PatternItem.dash(10), PatternItem.gap(6)],
+          startCap: Cap.roundCap,
+          endCap: Cap.roundCap,
+          zIndex: 10,
+        ),
+      );
+    }
+
+    final double distToRawDropoff = Geolocator.distanceBetween(
+      snappedDropoff.latitude, snappedDropoff.longitude,
+      rawDropoff.latitude, rawDropoff.longitude,
+    );
+    if (distToRawDropoff > 12.0) {
+      newPolylines.add(
+        Polyline(
+          polylineId: PolylineId('dropoff_access_${booking.id}'),
+          points: [snappedDropoff, rawDropoff],
+          color: const Color(0xFFEF4444).withValues(alpha: 0.70),
+          width: 3,
+          patterns: [PatternItem.dash(10), PatternItem.gap(6)],
+          startCap: Cap.roundCap,
+          endCap: Cap.roundCap,
+          zIndex: 10,
         ),
       );
     }
@@ -1718,7 +1840,7 @@ class ActiveJobsController extends GetxController {
             polylineId: PolylineId('casing_real_route_$i'),
             points: route.points,
             color: const Color(0xFF0F172A),
-            width: isHeadingToPickup ? 5 : 6,
+            width: isHeadingToPickup ? 6 : 8,
             zIndex: cargoCasingZ,
             jointType: JointType.round,
             startCap: Cap.roundCap,
@@ -1734,7 +1856,7 @@ class ActiveJobsController extends GetxController {
                 polylineId: PolylineId('active_segment_${i}_$s'),
                 points: seg.points,
                 color: isHeadingToPickup ? seg.color.withValues(alpha: 0.85) : seg.color,
-                width: isHeadingToPickup ? 3 : 4,
+                width: isHeadingToPickup ? 4 : 5,
                 zIndex: cargoSegmentBaseZ + s,
                 jointType: JointType.round,
                 startCap: Cap.roundCap,
@@ -1751,7 +1873,7 @@ class ActiveJobsController extends GetxController {
             polylineId: PolylineId('real_route_$i'),
             points: route.points,
             color: const Color(0xFF64748B).withValues(alpha: 0.55),
-            width: 3,
+            width: 4,
             zIndex: 2,
             jointType: JointType.round,
             consumeTapEvents: true,
@@ -1858,8 +1980,18 @@ class ActiveJobsController extends GetxController {
           .map((s) => LatLng((s['lat'] as num).toDouble(), (s['lng'] as num).toDouble()))
           .toList();
 
-      // Fetch High-Detail Approach (Driver -> Pickup) & Freight Directions (Pickup -> Dropoff) in parallel
-      final approachFuture = fetchRealGoogleDirectionsWithTraffic(origin: driverPos, destination: pickup);
+      final double distDriverToPickup = Geolocator.distanceBetween(
+        driverPos.latitude,
+        driverPos.longitude,
+        pickup.latitude,
+        pickup.longitude,
+      );
+
+      // When the driver is already inside the immediate pickup compound/zone (<= 140m),
+      // skip fetching a multi-street road loop and use a direct stable approach line.
+      final Future<List<RealRouteResult>> approachFuture = distDriverToPickup <= 140.0
+          ? Future.value(const <RealRouteResult>[])
+          : fetchRealGoogleDirectionsWithTraffic(origin: driverPos, destination: pickup);
       final cargoFuture = fetchRealGoogleDirectionsWithTraffic(
         origin: pickup,
         destination: dropoff,
@@ -1867,14 +1999,19 @@ class ActiveJobsController extends GetxController {
       );
 
       final approachDirections = await approachFuture;
-      final List<LatLng> driverToPickupRoad = approachDirections.isNotEmpty
-          ? approachDirections.first.points
-          : await _fetchRoutePoints(driverPos, pickup, bookingId: booking.id);
+      final List<LatLng> driverToPickupRoad = distDriverToPickup <= 140.0
+          ? <LatLng>[driverPos, pickup]
+          : (approachDirections.isNotEmpty
+              ? approachDirections.first.points
+              : await _fetchRoutePoints(driverPos, pickup, bookingId: booking.id));
       final realDirections = await cargoFuture;
 
       if (driverToPickupRoad.length > 2) {
-        _lastApproachRoutePointsByBookingId[booking.id] = driverToPickupRoad;
-        _lastApproachRoutePoints = driverToPickupRoad;
+        final double roadLen = _calculatePolylineDistanceMeters(driverToPickupRoad);
+        if (distDriverToPickup > 600.0 || roadLen <= (distDriverToPickup * 2.8 + 150.0)) {
+          _lastApproachRoutePointsByBookingId[booking.id] = driverToPickupRoad;
+          _lastApproachRoutePoints = driverToPickupRoad;
+        }
       }
 
       if (realDirections.isNotEmpty) {
@@ -1885,6 +2022,47 @@ class ActiveJobsController extends GetxController {
         detailDistance.value = activeRoute.distanceText;
         detailDuration.value = activeRoute.durationInTrafficText;
         trafficCondition.value = activeRoute.trafficStatus;
+
+        final LatLng snappedPickup = activeRoute.points.isNotEmpty ? activeRoute.points.first : pickup;
+        final LatLng snappedDropoff = activeRoute.points.isNotEmpty ? activeRoute.points.last : dropoff;
+
+        if (driverToPickupRoad.isNotEmpty) {
+          driverToPickupRoad[driverToPickupRoad.length - 1] = snappedPickup;
+        }
+
+        // Snap Pickup & Dropoff markers to the exact endpoints of the calculated road route
+        newMarkers['pickup'] = Marker(
+          markerId: const MarkerId('pickup'),
+          position: snappedPickup,
+          infoWindow: InfoWindow(title: 'Pickup: ${booking.pickupAddress}'),
+          icon: customPickupMarkerIcon ?? BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueGreen),
+          anchor: pinAnchor,
+        );
+
+        newMarkers['dropoff'] = Marker(
+          markerId: const MarkerId('dropoff'),
+          position: snappedDropoff,
+          infoWindow: InfoWindow(title: 'Dropoff: ${booking.dropoffAddress}'),
+          icon: customDropoffMarkerIcon ?? BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueRed),
+          anchor: pinAnchor,
+        );
+
+        // Snap intermediate stops cleanly to the road polyline
+        for (int i = 0; i < booking.stops.length; i++) {
+          final stop = booking.stops[i];
+          if (stop['lat'] != null && stop['lng'] != null) {
+            final rawStopPos = LatLng((stop['lat'] as num).toDouble(), (stop['lng'] as num).toDouble());
+            final stopPos = _findClosestPointOnPolyline(rawStopPos, activeRoute.points);
+            final stopIcon = await buildStopMarkerIcon(i + 1);
+            newMarkers['stop_$i'] = Marker(
+              markerId: MarkerId('stop_$i'),
+              position: stopPos,
+              infoWindow: InfoWindow(title: 'Stop ${i + 1}: ${stop['address'] ?? ''}'),
+              icon: stopIcon,
+              anchor: pinAnchor,
+            );
+          }
+        }
 
         // Add Midpoint Callout Badges
         for (int i = 0; i < realDirections.length; i++) {
@@ -1910,114 +2088,43 @@ class ActiveJobsController extends GetxController {
 
         detailMarkers.assignAll(newMarkers.values);
 
-        // Render Polylines
-        final newPolylines = <Polyline>{};
-
-        final approachPoints = _getSmartApproachPoints(booking, driverPos, pickup);
-        final normStatus = getNormalizedStatus(booking.status);
-        final isHeadingToPickup = (normStatus == 'confirmed' || normStatus == 'onthewaytopickup');
-
-        // 1. Approach Segment (Nav Electric Cyan + Dark Border when heading to pickup)
-        if (approachPoints.length >= 2) {
-          final pickupCasingZ = isHeadingToPickup ? 25 : 3;
-          final pickupLineZ = isHeadingToPickup ? 26 : 4;
-
-          newPolylines.add(
-            Polyline(
-              polylineId: PolylineId('casing_driver_pickup_${booking.id}'),
-              points: approachPoints,
-              color: isHeadingToPickup ? const Color(0xFF0F172A) : const Color(0xFF002244),
-              width: isHeadingToPickup ? 10 : 7,
-              zIndex: pickupCasingZ,
-              jointType: JointType.round,
-              startCap: Cap.roundCap,
-              endCap: Cap.roundCap,
-            ),
-          );
-          newPolylines.add(
-            Polyline(
-              polylineId: PolylineId('driver_pickup_${booking.id}'),
-              points: approachPoints,
-              color: isHeadingToPickup ? const Color(0xFF00E5FF) : const Color(0xFF0088FF),
-              width: isHeadingToPickup ? 7 : 4,
-              zIndex: pickupLineZ,
-              jointType: JointType.round,
-              startCap: Cap.roundCap,
-              endCap: Cap.roundCap,
-            ),
-          );
-        }
-
-        // 2. Freight Route Segmented in Pieces by Live Traffic
-        final cargoCasingZ = isHeadingToPickup ? 5 : 25;
-        final cargoSegmentBaseZ = isHeadingToPickup ? 6 : 26;
-
-        for (int i = 0; i < realDirections.length; i++) {
-          final route = realDirections[i];
-          final isSelected = (i == selectedIndex);
-
-          if (isSelected) {
-            newPolylines.add(
-              Polyline(
-                polylineId: PolylineId('casing_real_route_$i'),
-                points: route.points,
-                color: const Color(0xFF1A1A1A),
-                width: isHeadingToPickup ? 7 : 10,
-                zIndex: cargoCasingZ,
-                jointType: JointType.round,
-              ),
-            );
-
-            for (int s = 0; s < route.stepSegments.length; s++) {
-              final seg = route.stepSegments[s];
-              if (seg.points.length >= 2) {
-                newPolylines.add(
-                  Polyline(
-                    polylineId: PolylineId('active_segment_${i}_$s'),
-                    points: seg.points,
-                    color: isHeadingToPickup ? seg.color.withValues(alpha: 0.85) : seg.color,
-                    width: isHeadingToPickup ? 5 : 7,
-                    zIndex: cargoSegmentBaseZ + s,
-                    jointType: JointType.round,
-                    startCap: Cap.roundCap,
-                    endCap: Cap.roundCap,
-                    consumeTapEvents: true,
-                    onTap: () => selectRouteOption(booking, i),
-                  ),
-                );
-              }
-            }
-          } else {
-            newPolylines.add(
-              Polyline(
-                polylineId: PolylineId('real_route_$i'),
-                points: route.points,
-                color: const Color(0xFF64748B).withValues(alpha: 0.60),
-                width: 4,
-                zIndex: 2,
-                jointType: JointType.round,
-                consumeTapEvents: true,
-                onTap: () => selectRouteOption(booking, i),
-              ),
-            );
-          }
-        }
-
-        detailPolylines(newPolylines);
+        // Render Polylines consistently using the unified cache renderer
+        _lastPolylineUpdatePos = driverPos;
+        _renderActiveJobPolylinesFromCache(booking, selectedIndex);
 
         if (updateCamera && !isNavigating.value && detailMapController != null) {
-          _fitMapCameraToBounds([driverPos, ...approachPoints, ...activeRoute.points, pickup, dropoff]);
+          final approachPoints = _getSmartApproachPoints(booking, driverPos, snappedPickup);
+          _fitMapCameraToBounds([driverPos, ...approachPoints, ...activeRoute.points, snappedPickup, snappedDropoff]);
         }
       } else {
         // Fallback
-        detailMarkers.assignAll(newMarkers.values);
         final fallbackPickupDropoff = await _fetchRoutePoints(
           pickup,
           dropoff,
           waypoints: waypointsList,
           bookingId: booking.id,
         );
-        final approachPoints = _getSmartApproachPoints(booking, driverPos, pickup);
+        final LatLng fallbackSnappedPickup = fallbackPickupDropoff.isNotEmpty ? fallbackPickupDropoff.first : pickup;
+        final LatLng fallbackSnappedDropoff = fallbackPickupDropoff.isNotEmpty ? fallbackPickupDropoff.last : dropoff;
+
+        newMarkers['pickup'] = Marker(
+          markerId: const MarkerId('pickup'),
+          position: fallbackSnappedPickup,
+          infoWindow: InfoWindow(title: 'Pickup: ${booking.pickupAddress}'),
+          icon: customPickupMarkerIcon ?? BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueGreen),
+          anchor: pinAnchor,
+        );
+
+        newMarkers['dropoff'] = Marker(
+          markerId: const MarkerId('dropoff'),
+          position: fallbackSnappedDropoff,
+          infoWindow: InfoWindow(title: 'Dropoff: ${booking.dropoffAddress}'),
+          icon: customDropoffMarkerIcon ?? BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueRed),
+          anchor: pinAnchor,
+        );
+
+        detailMarkers.assignAll(newMarkers.values);
+        final approachPoints = _getSmartApproachPoints(booking, driverPos, fallbackSnappedPickup);
 
         final normStatus = getNormalizedStatus(booking.status);
         final isHeadingToPickup = (normStatus == 'confirmed' || normStatus == 'onthewaytopickup');
