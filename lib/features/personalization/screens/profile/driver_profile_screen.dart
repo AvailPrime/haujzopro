@@ -836,7 +836,7 @@ class DriverProfileScreen extends StatelessWidget {
                         icon: Iconsax.info_circle,
                         iconColor: Colors.purple,
                         title: 'About Haujzo Pro Ecosystem',
-                        subtitle: 'Driver & Fleet Carrier Edition v1.0.6',
+                        subtitle: 'Driver & Fleet Carrier Edition v1.0.7',
                         onTap: () => Get.toNamed(AvailRoutes.aboutUs),
                       ),
                     ],

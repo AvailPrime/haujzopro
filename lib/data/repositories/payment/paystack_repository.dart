@@ -9,7 +9,6 @@ class PaystackRepository extends GetxController {
       Get.isRegistered<PaystackRepository>() ? Get.find<PaystackRepository>() : Get.put(PaystackRepository());
 
   final FirebaseFunctions _functions = FirebaseFunctions.instance;
-  final FirebaseFirestore _db = FirebaseFirestore.instance;
 
   final Rx<PaystackModel> paystackConfig = PaystackModel.empty().obs;
 
