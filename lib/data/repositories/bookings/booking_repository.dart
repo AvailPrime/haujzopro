@@ -1,0 +1,831 @@
+import 'dart:async';
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:cloud_functions/cloud_functions.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/foundation.dart';
+import 'package:get/get.dart';
+import 'package:get_storage/get_storage.dart';
+import '../../../features/shop/models/booking_model.dart';
+import '../../../utils/formatters/formatter.dart';
+import '../authentication/authentication_repository.dart';
+import '../notifications/notification_repository.dart';
+import '../pricing/pricing_repository.dart';
+
+class BookingRepository extends GetxController {
+  static BookingRepository get instance => Get.find();
+
+  FirebaseFirestore get _db => FirebaseFirestore.instance;
+  final _storage = GetStorage();
+
+  NotificationRepository get _notifRepo => Get.isRegistered<NotificationRepository>()
+      ? Get.find<NotificationRepository>()
+      : Get.put(NotificationRepository());
+
+  /// Stream of unassigned pending bookings available for drivers
+  Stream<List<BookingModel>> getAvailableBookingsStream() {
+    // Company drivers must NEVER see open marketplace jobs. All other jobs are hidden!
+    if (_storage.read('is_company_driver') == true) {
+      return Stream.value([]);
+    }
+
+    final uid = AuthenticationRepository.instance.authUser?.uid ??
+        Get.find<AuthenticationRepository>().authUser?.uid ??
+        FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null || uid.isEmpty) {
+      return Stream.value([]);
+    }
+
+    // Split status filters into small `whereIn` queries (<= 4 items each) matching
+    // `isBookingOpenStatus` in firestore.rules so Firestore Security Rules never
+    // exceed the 10-call `get()`/`exists()` evaluation limit on `in` queries.
+    final primaryOpenStream = _db
+        .collection('bookings')
+        .where('status', whereIn: const [
+          'pending',
+          'available',
+          'open',
+          'unassigned',
+        ])
+        .snapshots()
+        .map(_parseAndFilterAvailableSnapshot);
+
+    final secondaryOpenStream = _db
+        .collection('bookings')
+        .where('status', whereIn: const [
+          'Pending',
+          'Available',
+        ])
+        .snapshots()
+        .map(_parseAndFilterAvailableSnapshot);
+
+    late final StreamController<List<BookingModel>> controller;
+    StreamSubscription<List<BookingModel>>? sub1;
+    StreamSubscription<List<BookingModel>>? sub2;
+    List<BookingModel> list1 = const [];
+    List<BookingModel> list2 = const [];
+    bool has1 = false;
+    bool has2 = false;
+
+    void emitCombined() {
+      if (controller.isClosed) return;
+      if (_storage.read('is_company_driver') == true) {
+        controller.add(<BookingModel>[]);
+        return;
+      }
+      final merged = <String, BookingModel>{};
+      for (final b in list1) {
+        merged[b.id] = b;
+      }
+      for (final b in list2) {
+        merged[b.id] = b;
+      }
+      final result = merged.values.toList()
+        ..sort((a, b) => b.timestamp.compareTo(a.timestamp));
+      controller.add(result);
+    }
+
+    controller = StreamController<List<BookingModel>>(
+      onListen: () {
+        sub1 = primaryOpenStream.listen(
+          (items) {
+            list1 = items;
+            has1 = true;
+            emitCombined();
+          },
+          onError: (Object error, StackTrace stackTrace) {
+            if (!controller.isClosed) {
+              controller.addError(error, stackTrace);
+            }
+          },
+        );
+        sub2 = secondaryOpenStream.listen(
+          (items) {
+            list2 = items;
+            has2 = true;
+            if (has1 || has2) {
+              emitCombined();
+            }
+          },
+          onError: (Object error, StackTrace stackTrace) {
+            if (!has1 && !controller.isClosed) {
+              controller.addError(error, stackTrace);
+            }
+          },
+        );
+      },
+      onCancel: () async {
+        await sub1?.cancel();
+        await sub2?.cancel();
+      },
+    );
+
+    return controller.stream;
+  }
+
+  List<BookingModel> _parseAndFilterAvailableSnapshot(
+    QuerySnapshot<Map<String, dynamic>> snapshot,
+  ) {
+    if (_storage.read('is_company_driver') == true) {
+      return <BookingModel>[];
+    }
+    return snapshot.docs
+        .map((doc) {
+          try {
+            return BookingModel.fromSnapshot(doc);
+          } catch (_) {
+            return null;
+          }
+        })
+        .whereType<BookingModel>()
+        .where((b) {
+          final status = b.status.toLowerCase().trim();
+          final isAvailableStatus = status == 'pending' ||
+              status == 'available' ||
+              status == 'open' ||
+              status == 'unassigned';
+
+          final rawDriverId = (b.driverId ?? '').trim().toLowerCase();
+          final rawAssignedId = (b.assignedDriverId ?? '').trim().toLowerCase();
+          final isUnassigned =
+              (rawDriverId.isEmpty || rawDriverId == 'null') &&
+              (rawAssignedId.isEmpty || rawAssignedId == 'null');
+
+          return isAvailableStatus && isUnassigned;
+        })
+        .toList();
+  }
+
+  /// Stream of active tasks assigned to the logged-in driver
+  Stream<List<BookingModel>> getDriverActiveBookingsStream() {
+    final driverId = AuthenticationRepository.instance.authUser?.uid ?? Get.find<AuthenticationRepository>().authUser?.uid;
+    final isCompanyDriver = _storage.read('is_company_driver') == true;
+    if (!isCompanyDriver && (driverId == null || driverId.isEmpty)) return Stream.value([]);
+
+    final Query<Map<String, dynamic>> query = isCompanyDriver
+        ? _db.collection('bookings')
+        : _db.collection('bookings').where('driverId', isEqualTo: driverId);
+
+    return query
+        .snapshots()
+        .map((snapshot) {
+          final isCompany = _storage.read('is_company_driver') == true;
+          final companyDriverId = (_storage.read('company_driver_id') ?? '').toString();
+          final companyTruckId = (_storage.read('company_driver_truck_id') ?? '').toString();
+          final companyTruckPlate = (_storage.read('company_driver_truck_plate') ?? '').toString();
+          final companyDriverPhone = (_storage.read('company_driver_phone') ?? '').toString();
+          final currentBookingId = (_storage.read('company_driver_current_booking_id') ?? '').toString();
+
+          return snapshot.docs
+              .map((doc) {
+                try {
+                  return BookingModel.fromSnapshot(doc);
+                } catch (_) {
+                  return null;
+                }
+              })
+              .whereType<BookingModel>()
+              .where((b) {
+                final status = b.status.toLowerCase().trim();
+                final isNotEnded = status != 'delivered' && status != 'completed' && status != 'cancelled';
+                if (!isNotEnded) return false;
+
+                // Company & assigned tasks cannot be open/pending/unassigned
+                final isPendingOrAvailable = status == 'pending' ||
+                    status == 'available' ||
+                    status == 'open' ||
+                    status == 'unassigned';
+                if (isPendingOrAvailable) return false;
+
+                if (isCompany) {
+                  return isBookingAssignedToCompanyDriver(
+                    b,
+                    companyDriverId: companyDriverId,
+                    companyTruckId: companyTruckId,
+                    companyTruckPlate: companyTruckPlate,
+                    companyDriverPhone: companyDriverPhone,
+                    currentBookingId: currentBookingId,
+                  );
+                }
+
+                return (b.driverId != null && b.driverId == driverId) || (b.userId == driverId);
+              })
+              .toList();
+        });
+  }
+
+  /// Stream of ALL tasks assigned to the logged-in driver (Active, Completed, Cancelled)
+  Stream<List<BookingModel>> getDriverAllBookingsStream() {
+    final driverId = AuthenticationRepository.instance.authUser?.uid ?? Get.find<AuthenticationRepository>().authUser?.uid;
+    final isCompanyDriver = _storage.read('is_company_driver') == true;
+    if (!isCompanyDriver && (driverId == null || driverId.isEmpty)) return Stream.value([]);
+
+    final Query<Map<String, dynamic>> query = isCompanyDriver
+        ? _db.collection('bookings')
+        : _db.collection('bookings').where('driverId', isEqualTo: driverId);
+
+    return query
+        .snapshots()
+        .map((snapshot) {
+          final isCompany = _storage.read('is_company_driver') == true;
+          final companyDriverId = (_storage.read('company_driver_id') ?? '').toString();
+          final companyTruckId = (_storage.read('company_driver_truck_id') ?? '').toString();
+          final companyTruckPlate = (_storage.read('company_driver_truck_plate') ?? '').toString();
+          final companyDriverPhone = (_storage.read('company_driver_phone') ?? '').toString();
+          final currentBookingId = (_storage.read('company_driver_current_booking_id') ?? '').toString();
+
+          return snapshot.docs
+              .map((doc) {
+                try {
+                  return BookingModel.fromSnapshot(doc);
+                } catch (_) {
+                  return null;
+                }
+              })
+              .whereType<BookingModel>()
+              .where((b) {
+                if (isCompany) {
+                  final status = b.status.toLowerCase().trim();
+                  final isPendingOrAvailable = status == 'pending' ||
+                      status == 'available' ||
+                      status == 'open' ||
+                      status == 'unassigned';
+                  if (isPendingOrAvailable) return false;
+
+                  return isBookingAssignedToCompanyDriver(
+                    b,
+                    companyDriverId: companyDriverId,
+                    companyTruckId: companyTruckId,
+                    companyTruckPlate: companyTruckPlate,
+                    companyDriverPhone: companyDriverPhone,
+                    currentBookingId: currentBookingId,
+                  );
+                }
+
+                return (b.driverId != null && b.driverId == driverId) || (b.userId == driverId);
+              })
+              .toList();
+        });
+  }
+
+  /// Helper to reliably match bookings assigned to a company driver via any valid attribute
+  bool isBookingAssignedToCompanyDriver(
+    BookingModel b, {
+    required String companyDriverId,
+    required String companyTruckId,
+    required String companyTruckPlate,
+    required String companyDriverPhone,
+    required String currentBookingId,
+  }) {
+    // 0. Direct booking ID match from fleet_drivers document
+    if (currentBookingId.isNotEmpty && b.id == currentBookingId) return true;
+
+    // 1. Explicit assignedDriverId match or driverId match
+    if (companyDriverId.isNotEmpty && (b.assignedDriverId == companyDriverId || b.driverId == companyDriverId)) return true;
+
+    // 2. Explicit assignedTruckId match
+    if (companyTruckId.isNotEmpty && b.assignedTruckId == companyTruckId) return true;
+
+    // 3. License plate match (case & whitespace insensitive)
+    if (companyTruckPlate.isNotEmpty && b.vehiclePlate != null && b.vehiclePlate!.isNotEmpty) {
+      final cleanBookingPlate = b.vehiclePlate!.replaceAll(RegExp(r'[\s\-_]'), '').toUpperCase();
+      final cleanCompanyPlate = companyTruckPlate.replaceAll(RegExp(r'[\s\-_]'), '').toUpperCase();
+      if (cleanBookingPlate.isNotEmpty && cleanBookingPlate == cleanCompanyPlate) return true;
+    }
+
+    // 4. Phone number match (matches normalized digits, accommodating +233 vs 0 prefix)
+    if (companyDriverPhone.isNotEmpty && b.driverPhone != null && b.driverPhone!.isNotEmpty) {
+      final p1 = b.driverPhone!.replaceAll(RegExp(r'\D'), '');
+      final p2 = companyDriverPhone.replaceAll(RegExp(r'\D'), '');
+      if (p1.isNotEmpty && p2.isNotEmpty) {
+        if (p1 == p2) return true;
+        if (p1.length >= 9 && p2.length >= 9) {
+          final s1 = p1.substring(p1.length - 9);
+          final s2 = p2.substring(p2.length - 9);
+          if (s1 == s2) return true;
+        }
+      }
+    }
+
+    return false;
+  }
+
+  /// Stream of cancelled/released tasks for the logged-in driver
+  Stream<List<BookingModel>> getDriverCancelledBookingsStream() {
+    final driverId = AuthenticationRepository.instance.authUser?.uid ?? Get.find<AuthenticationRepository>().authUser?.uid;
+    if (driverId == null || driverId.isEmpty) return Stream.value([]);
+
+    return _db
+        .collection('drivers')
+        .doc(driverId)
+        .collection('cancelled_trips')
+        .snapshots()
+        .map((snapshot) => snapshot.docs
+            .map((doc) {
+              try {
+                return BookingModel.fromMap(doc.data(), doc.id);
+              } catch (_) {
+                return null;
+              }
+            })
+            .whereType<BookingModel>()
+            .toList());
+  }
+
+  /// Accept a booking with a fresh chat session ID
+  Future<void> acceptBooking(
+    BookingModel booking,
+    String driverId,
+    String driverName,
+    String driverPhone,
+    String plate,
+    String model, {
+    double rating = 5.0,
+    String? companyId,
+    String? companyName,
+    String? assignedTruckId,
+    String? assignedDriverId,
+    String? truckType,
+  }) async {
+    final chatSessionId = '${driverId}_${DateTime.now().millisecondsSinceEpoch}';
+    try {
+      await _db.collection('bookings').doc(booking.id).update({
+        'status': 'confirmed',
+        'driverId': driverId,
+        'driver_id': driverId,
+        'assignedDriverId': assignedDriverId ?? driverId,
+        'driverName': driverName,
+        'driverPhone': driverPhone,
+        'vehiclePlate': plate,
+        'vehicleModel': model,
+        if (truckType != null && truckType.isNotEmpty) 'truckType': truckType,
+        if (companyId != null && companyId.isNotEmpty) 'companyId': companyId,
+        if (companyName != null && companyName.isNotEmpty) 'companyName': companyName,
+        if (assignedTruckId != null && assignedTruckId.isNotEmpty) 'assignedTruckId': assignedTruckId,
+        'driverRating': rating,
+        'chatSessionId': chatSessionId,
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+
+      booking.status = 'confirmed';
+      booking.driverId = driverId;
+      booking.assignedDriverId = assignedDriverId ?? driverId;
+      booking.driverName = driverName;
+      booking.driverPhone = driverPhone;
+      booking.vehiclePlate = plate;
+      booking.vehicleModel = model;
+      booking.driverRating = rating;
+      booking.chatSessionId = chatSessionId;
+
+      final timestampMs = DateTime.now().millisecondsSinceEpoch;
+      final chatDocRef = _db
+          .collection('bookings')
+          .doc(booking.id)
+          .collection('chats')
+          .doc(chatSessionId);
+
+      // Initialize the private trip chat session with a welcome dispatch message
+      final welcomeText =
+          '🚚 Trip confirmed! I am $driverName (${plate.isNotEmpty && plate != "N/A" ? "$plate • " : ""}$model) and have accepted your freight dispatch. You can message me here for pickup & delivery coordination.';
+
+      await chatDocRef.set({
+        'driverId': driverId,
+        'chatSessionId': chatSessionId,
+        'driverName': driverName,
+        'lastMessage': welcomeText,
+        'lastSenderRole': 'driver',
+        'lastUpdated': FieldValue.serverTimestamp(),
+        'createdAtMs': timestampMs,
+        'bookingId': booking.id,
+      }, SetOptions(merge: true));
+
+      final welcomePayload = {
+        'senderId': driverId,
+        'chatSessionId': chatSessionId,
+        'senderName': driverName,
+        'senderRole': 'driver',
+        'type': 'text',
+        'text': welcomeText,
+        'status': 'sent',
+        'isSeen': false,
+        'isDelivered': true,
+        'timestamp': FieldValue.serverTimestamp(),
+        'createdAtMs': timestampMs,
+      };
+
+      final msgDoc = await chatDocRef.collection('messages').add(welcomePayload);
+      try {
+        await _db
+            .collection('bookings')
+            .doc(booking.id)
+            .collection('messages')
+            .doc(msgDoc.id)
+            .set(welcomePayload);
+      } catch (_) {}
+
+      // If assigned to a specific fleet truck, update its status to 'on_trip'
+      if (assignedTruckId != null && assignedTruckId.isNotEmpty) {
+        try {
+          await _db
+              .collection('drivers')
+              .doc(driverId)
+              .collection('trucks')
+              .doc(assignedTruckId)
+              .set({'status': 'on_trip', 'currentBookingId': booking.id}, SetOptions(merge: true));
+        } catch (_) {}
+      }
+
+      // If assigned to a specific fleet driver, update their status to 'on_trip'
+      if (assignedDriverId != null && assignedDriverId.isNotEmpty && assignedDriverId != driverId) {
+        try {
+          await _db
+              .collection('drivers')
+              .doc(driverId)
+              .collection('fleet_drivers')
+              .doc(assignedDriverId)
+              .set({'status': 'on_trip', 'currentBookingId': booking.id}, SetOptions(merge: true));
+        } catch (_) {}
+      }
+
+      // Send Real Notification
+      await _notifRepo.sendNotification(
+        driverId: driverId,
+        title: 'Trip Confirmed & Assigned 🚚',
+        message: 'You accepted freight job #${booking.bookingId.isNotEmpty ? booking.bookingId : booking.id}. Proceed to pickup location.',
+        type: 'job',
+        targetId: booking.id,
+      );
+    } catch (e) {
+      throw 'Failed to accept booking: $e';
+    }
+  }
+
+  /// Release assigned fleet truck and driver back to 'available' and clear currentBookingId
+  Future<void> releaseFleetResources({
+    required String? companyId,
+    required String? driverId,
+    required String? assignedTruckId,
+    required String? assignedDriverId,
+    bool incrementCompletedTrips = false,
+  }) async {
+    final targetCompanyId = (companyId != null && companyId.isNotEmpty)
+        ? companyId
+        : ((driverId != null && driverId.isNotEmpty) ? driverId : null);
+
+    if (targetCompanyId == null) return;
+
+    final batch = _db.batch();
+    bool hasUpdates = false;
+
+    if (assignedTruckId != null && assignedTruckId.isNotEmpty) {
+      final truckRef = _db
+          .collection('drivers')
+          .doc(targetCompanyId)
+          .collection('trucks')
+          .doc(assignedTruckId);
+      batch.set(truckRef, {
+        'status': 'available',
+        'currentBookingId': null,
+        'updatedAt': FieldValue.serverTimestamp(),
+      }, SetOptions(merge: true));
+      hasUpdates = true;
+    }
+
+    if (assignedDriverId != null && assignedDriverId.isNotEmpty && assignedDriverId != targetCompanyId) {
+      final driverRef = _db
+          .collection('drivers')
+          .doc(targetCompanyId)
+          .collection('fleet_drivers')
+          .doc(assignedDriverId);
+      final updateData = <String, dynamic>{
+        'status': 'available',
+        'currentBookingId': null,
+        'updatedAt': FieldValue.serverTimestamp(),
+      };
+      if (incrementCompletedTrips) {
+        updateData['completedTrips'] = FieldValue.increment(1);
+      }
+      batch.set(driverRef, updateData, SetOptions(merge: true));
+      hasUpdates = true;
+    }
+
+    if (hasUpdates) {
+      try {
+        await batch.commit();
+      } catch (e) {
+        debugPrint('[BOOKING REPO] Error releasing fleet resources: $e');
+      }
+    }
+  }
+
+  /// Update booking status (e.g. 'onTheWayToPickup', 'pickedUp', 'inTransit', 'delivered')
+  Future<void> updateBookingStatus(
+    String bookingId,
+    String status, {
+    GeoPoint? driverLocation,
+  }) async {
+    try {
+      await _db.collection('bookings').doc(bookingId).update({
+        'status': status,
+        if (driverLocation != null) 'driverLocation': driverLocation,
+        if (driverLocation != null) 'lastUpdated': FieldValue.serverTimestamp(),
+        if (status == 'delivered' || status == 'completed') 'completedAt': FieldValue.serverTimestamp(),
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+
+      final isTerminal = status == 'delivered' || status == 'completed' || status == 'cancelled';
+      if (isTerminal) {
+        try {
+          final snap = await _db.collection('bookings').doc(bookingId).get();
+          if (snap.exists) {
+            final data = snap.data() ?? {};
+            await releaseFleetResources(
+              companyId: data['companyId']?.toString(),
+              driverId: data['driverId']?.toString() ?? data['driver_id']?.toString(),
+              assignedTruckId: data['assignedTruckId']?.toString(),
+              assignedDriverId: data['assignedDriverId']?.toString(),
+              incrementCompletedTrips: (status == 'delivered' || status == 'completed'),
+            );
+          }
+        } catch (_) {}
+      }
+    } catch (e) {
+      throw 'Failed to update status: $e';
+    }
+  }
+
+  /// Complete trip and calculate dynamic platform commission fee per journey type.
+  /// If paid in Cash, adds the dynamic platform fee to driver's commissionOwed and marks isCommissionBlocked: true
+  Future<void> completeTripAndCalculateCommission(
+    BookingModel booking,
+    String driverId, {
+    GeoPoint? driverLocation,
+  }) async {
+    try {
+      final double grossFare = booking.price;
+
+      // 1. Determine dynamic platform fee and commission percentage
+      double commissionFee = 0.0;
+      double commissionPercent = 15.0;
+      String journeyCategory = booking.journeyCategory;
+
+      if (booking.platformFee != null && booking.platformFee! > 0) {
+        commissionFee = booking.platformFee!;
+        commissionPercent = booking.platformCommissionPercent ??
+            (grossFare > 0 ? (commissionFee / grossFare) * 100.0 : 15.0);
+      } else {
+        // Fetch dynamic pricing & rate configuration from Firestore (app_settings/pricing_config)
+        final pricingRepo = Get.isRegistered<PricingRepository>()
+            ? Get.find<PricingRepository>()
+            : Get.put(PricingRepository(), permanent: true);
+        final pricingConfig = await pricingRepo.getPricingConfig();
+
+        final categoryConfig = pricingConfig.getCategoryForDistance(booking.distance);
+        journeyCategory = categoryConfig.categoryName;
+        commissionPercent = categoryConfig.platformCommissionPercent;
+        commissionFee = double.parse((grossFare * (commissionPercent / 100.0)).toStringAsFixed(2));
+      }
+
+      final double driverNetPayout = double.parse((grossFare - commissionFee).toStringAsFixed(2));
+      final bool isPaidOnline = booking.isPaidOnline;
+      final bool isCashPayment = !isPaidOnline && (booking.paymentMethod ?? '').toLowerCase().contains('cash');
+      final timestampMs = DateTime.now().millisecondsSinceEpoch;
+
+      // 2. Mark booking as delivered in main collection
+      await _db.collection('bookings').doc(booking.id).update({
+        'status': 'delivered',
+        if (driverLocation != null) 'driverLocation': driverLocation,
+        if (driverLocation != null) 'lastUpdated': FieldValue.serverTimestamp(),
+        'completedAt': FieldValue.serverTimestamp(),
+        'updatedAt': FieldValue.serverTimestamp(),
+        'journeyCategory': journeyCategory,
+        'commissionFee': commissionFee,
+        'platformFee': commissionFee,
+        'platformCommissionPercent': commissionPercent,
+        'driverNetPayout': driverNetPayout,
+        'driverPayout': driverNetPayout,
+        if (isPaidOnline) 'driverPayoutStatus': 'ready_for_payout',
+      });
+
+      // Release fleet truck and fleet driver back to 'available' and increment completed trips
+      await releaseFleetResources(
+        companyId: booking.companyId,
+        driverId: driverId,
+        assignedTruckId: booking.assignedTruckId,
+        assignedDriverId: booking.assignedDriverId,
+        incrementCompletedTrips: true,
+      );
+
+      // 2. Update Driver's financial document
+      final driverRef = _db.collection('drivers').doc(driverId);
+      final driverSnap = await driverRef.get();
+      final driverData = driverSnap.data() ?? {};
+
+      double currentCommissionOwed = (driverData['commissionOwed'] as num?)?.toDouble() ?? 0.0;
+      double currentGrossEarnings = (driverData['totalGrossEarnings'] as num?)?.toDouble() ?? 0.0;
+      int completedTrips = (driverData['completedTripsCount'] as num?)?.toInt() ?? 0;
+
+      if (isCashPayment) {
+        currentCommissionOwed += commissionFee; // Driver collected cash, owes 5% commission to platform
+      }
+
+      currentGrossEarnings += grossFare;
+      completedTrips += 1;
+
+      await driverRef.set({
+        'commissionOwed': currentCommissionOwed,
+        'totalGrossEarnings': currentGrossEarnings,
+        'completedTripsCount': completedTrips,
+        'isCommissionBlocked': currentCommissionOwed > 0, // Blocked from accepting new trips until fee is settled
+        'lastTripCompletedAt': FieldValue.serverTimestamp(),
+      }, SetOptions(merge: true));
+
+      // 3. Record transaction in driver's private transaction ledger
+      await driverRef.collection('transactions').doc('tx_${booking.id}_$timestampMs').set({
+        'id': 'tx_${booking.id}_$timestampMs',
+        'bookingId': booking.bookingId.isNotEmpty ? booking.bookingId : booking.id,
+        'type': 'trip_earnings',
+        'paymentMethod': booking.paymentMethod,
+        'grossFare': grossFare,
+        'commissionFee': commissionFee,
+        'netPayout': driverNetPayout,
+        'status': 'completed',
+        'timestamp': FieldValue.serverTimestamp(),
+        'createdAtMs': timestampMs,
+      }, SetOptions(merge: true));
+
+      // Send Real Notification
+      await _notifRepo.sendNotification(
+        driverId: driverId,
+        title: 'Delivery Completed 🎉',
+        message: 'Trip completed! Earned ${AvailFormatter.formatCurrency(driverNetPayout)} net payout. Official receipt generated.',
+        type: 'earnings',
+        targetId: booking.id,
+      );
+    } catch (e) {
+      throw 'Failed to complete trip & update commission: $e';
+    }
+  }
+
+  /// Process Driver Paystack / Mobile Money Payment to settle pending commission fee (idempotent by reference)
+  Future<void> settleDriverCommissionFee(
+    String driverId,
+    double paymentAmount,
+    String phone,
+    String network, {
+    String? reference,
+    double? amountGhs,
+  }) async {
+    try {
+      final timestampMs = DateTime.now().millisecondsSinceEpoch;
+      final txId = (reference != null && reference.trim().isNotEmpty)
+          ? 'paystack_${reference.trim()}'
+          : 'momo_$timestampMs';
+
+      final driverRef = _db.collection('drivers').doc(driverId);
+      final txRef = driverRef.collection('transactions').doc(txId);
+
+      // Check if Cloud Function (`verifyPaystackPayment` or `paystackWebhook`) already recorded this settlement
+      final existingTxSnap = await txRef.get();
+      if (!existingTxSnap.exists) {
+        final driverSnap = await driverRef.get();
+        final driverData = driverSnap.data() ?? {};
+
+        double currentCommissionOwed = (driverData['commissionOwed'] as num?)?.toDouble() ?? 0.0;
+        double currentCommissionPaid = (driverData['totalCommissionPaid'] as num?)?.toDouble() ?? 0.0;
+
+        double newCommissionOwed = (currentCommissionOwed - paymentAmount).clamp(0.0, double.infinity);
+        double newCommissionPaid = currentCommissionPaid + paymentAmount;
+
+        // Update Driver Profile
+        await driverRef.set({
+          'commissionOwed': newCommissionOwed,
+          'totalCommissionPaid': newCommissionPaid,
+          'isCommissionBlocked': newCommissionOwed > 0.005, // Unlocked if fee is 0!
+          'lastSettledAt': FieldValue.serverTimestamp(),
+        }, SetOptions(merge: true));
+
+        // Add Settlement Transaction Receipt
+        await txRef.set({
+          'id': txId,
+          if (reference != null && reference.isNotEmpty) 'reference': reference,
+          'type': 'commission_settlement',
+          'amount': paymentAmount,
+          if (amountGhs != null) 'amountGhs': amountGhs,
+          'network': network,
+          'phone': phone,
+          'status': 'success',
+          'timestamp': FieldValue.serverTimestamp(),
+          'createdAtMs': timestampMs,
+        }, SetOptions(merge: true));
+      }
+
+      // Send Real Notification
+      await _notifRepo.sendNotification(
+        driverId: driverId,
+        title: 'Platform Fee Settled 💳',
+        message: '${AvailFormatter.formatCurrency(paymentAmount)} platform fee settled via $network${phone.isNotEmpty ? " ($phone)" : ""}. Account active.',
+        type: 'payment',
+        targetId: txId,
+      );
+    } catch (e) {
+      throw 'Failed to settle commission fee: $e';
+    }
+  }
+
+  /// Cancel/release trip by driver: records a unique cancellation entry in driver's private cancelled_trips subcollection,
+  /// then resets global booking in pool back to pending for other drivers on the map, and releases fleet resources.
+  Future<void> cancelTripByDriver(BookingModel booking, String driverId) async {
+    final isCompanyDriver = _storage.read('is_company_driver') == true;
+    if (isCompanyDriver) {
+      throw 'Company drivers cannot cancel trips. Please contact your company fleet manager.';
+    }
+
+    try {
+      final timestampMs = DateTime.now().millisecondsSinceEpoch;
+
+      String targetDocId = booking.id;
+      if (targetDocId.startsWith('cx_')) {
+        final parts = targetDocId.split('_');
+        if (parts.length > 1) {
+          targetDocId = parts[1];
+        }
+      }
+
+      // Fetch the booking doc first to get assigned fleet truck/driver info if not on the model
+      final bookingSnap = await _db.collection('bookings').doc(targetDocId).get();
+      final bookingData = bookingSnap.data() ?? {};
+
+      final effectiveCompanyId = booking.companyId ?? bookingData['companyId']?.toString() ?? driverId;
+      final effectiveTruckId = booking.assignedTruckId ?? bookingData['assignedTruckId']?.toString();
+      final effectiveDriverId = booking.assignedDriverId ?? bookingData['assignedDriverId']?.toString();
+
+      // Release fleet truck and driver back to 'available'
+      await releaseFleetResources(
+        companyId: effectiveCompanyId,
+        driverId: driverId,
+        assignedTruckId: effectiveTruckId,
+        assignedDriverId: effectiveDriverId,
+        incrementCompletedTrips: false,
+      );
+
+      final uniqueCancelHistoryId = 'cx_${targetDocId}_$timestampMs';
+
+      // 1. Record unique cancellation history entry in Driver's private subcollection
+      await _db
+          .collection('drivers')
+          .doc(driverId)
+          .collection('cancelled_trips')
+          .doc(uniqueCancelHistoryId)
+          .set({
+        'id': uniqueCancelHistoryId,
+        'bookingId': booking.bookingId.isNotEmpty ? booking.bookingId : targetDocId,
+        'pickupAddress': booking.pickupAddress,
+        'dropoffAddress': booking.dropoffAddress,
+        'price': booking.price,
+        'truckType': booking.truckType,
+        'weight': booking.weight,
+        'distance': booking.distance,
+        'containerSize': booking.containerSize,
+        'status': 'cancelled',
+        'cancelledAt': FieldValue.serverTimestamp(),
+        'createdAtMs': timestampMs,
+      }, SetOptions(merge: true));
+
+      // 2. Reset main booking in global pool to pending for other drivers
+      await _db.collection('bookings').doc(targetDocId).update({
+        'status': 'pending',
+        'driverId': FieldValue.delete(),
+        'driver_id': FieldValue.delete(),
+        'assignedDriverId': FieldValue.delete(),
+        'assignedTruckId': FieldValue.delete(),
+        'companyId': FieldValue.delete(),
+        'companyName': FieldValue.delete(),
+        'driver': FieldValue.delete(),
+        'driverName': FieldValue.delete(),
+        'driverPhone': FieldValue.delete(),
+        'vehiclePlate': FieldValue.delete(),
+        'vehicleModel': FieldValue.delete(),
+        'driverRating': FieldValue.delete(),
+        'chatSessionId': FieldValue.delete(),
+      });
+
+      // Send Real Notification
+      await _notifRepo.sendNotification(
+        driverId: driverId,
+        title: 'Freight Job Released ⚠️',
+        message: 'Trip #${booking.bookingId.isNotEmpty ? booking.bookingId : targetDocId} was released back to the map pool.',
+        type: 'job',
+        targetId: targetDocId,
+      );
+
+      // Notify Shipper via Cloud Function (especially critical when booking was already Paid Online)
+      try {
+        await FirebaseFunctions.instance
+            .httpsCallable('notifyShipperOfDriverCancellation')
+            .call({'bookingId': targetDocId});
+      } catch (_) {}
+    } catch (e) {
+      throw 'Failed to cancel trip: $e';
+    }
+  }
+}

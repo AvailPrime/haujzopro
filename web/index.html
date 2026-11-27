@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <base href="$FLUTTER_BASE_HREF">
+
+  <meta charset="UTF-8">
+  <meta content="IE=Edge" http-equiv="X-UA-Compatible">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Haujzo Pro — Driver & Fleet Freight Dispatch Portal.">
+  <meta name="theme-color" content="#122F51">
+
+  <!-- Open Graph / Social Share Preview -->
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Haujzo Pro — Driver & Fleet Dispatch">
+  <meta property="og:description" content="Moving Freight Smarter, Faster & Fairer. Manage live truck bookings, route navigation, and settlements.">
+  <meta property="og:image" content="icons/Icon-512.png">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:title" content="Haujzo Pro — Driver & Fleet Dispatch">
+  <meta name="twitter:description" content="Moving Freight Smarter, Faster & Fairer. Manage live truck bookings, route navigation, and settlements.">
+  <meta name="twitter:image" content="icons/Icon-512.png">
+
+  <!-- Disable caching for the entry point to ensure users always get the latest version immediately -->
+  <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+  <meta http-equiv="Pragma" content="no-cache">
+  <meta http-equiv="Expires" content="0">
+
+  <!-- iOS & Mobile Web App meta tags & icons -->
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Haujzo Pro">
+  <link rel="apple-touch-icon" sizes="180x180" href="icons/apple-touch-icon.png">
+
+  <!-- Favicons -->
+  <link rel="icon" type="image/png" sizes="64x64" href="favicon.png">
+  <link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32x32.png">
+  <link rel="icon" type="image/png" sizes="16x16" href="icons/favicon-16x16.png">
+  <link rel="shortcut icon" type="image/png" href="favicon.png">
+
+  <title>Haujzo Pro</title>
+  <link rel="manifest" href="manifest.json">
+
+  <!-- Google Maps JavaScript API for Flutter Web -->
+  <script src="https://maps.googleapis.com/maps/api/js?key=AIzaSyBjDfWTXODgH0CPZudAGR6qR3qSevLVcR4&libraries=marker,places,geometry"></script>
+
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      width: 100%;
+      background-color: #ffffff;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    }
+
+    #haujzo-web-splash {
+      position: fixed;
+      inset: 0;
+      z-index: 99999;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      background: linear-gradient(180deg, #ffffff 0%, #f4f7fb 100%);
+      transition: opacity 0.32s ease-out, visibility 0.32s ease-out;
+    }
+
+    #haujzo-web-splash.hidden {
+      opacity: 0;
+      visibility: hidden;
+      pointer-events: none;
+    }
+
+    .haujzo-splash-card {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      padding: 24px;
+    }
+
+    .haujzo-splash-logo {
+      width: 148px;
+      height: 148px;
+      object-fit: contain;
+      border-radius: 28px;
+      background: #ffffff;
+      padding: 12px;
+      box-shadow: 0 14px 36px rgba(18, 47, 81, 0.12);
+      border: 1px solid rgba(18, 47, 81, 0.08);
+      margin-bottom: 20px;
+    }
+
+    .haujzo-splash-subtitle {
+      color: #122F51;
+      font-size: 14px;
+      font-weight: 700;
+      letter-spacing: 0.4px;
+      margin-bottom: 18px;
+    }
+
+    .haujzo-progress-track {
+      width: 180px;
+      height: 4px;
+      border-radius: 999px;
+      background: rgba(18, 47, 81, 0.12);
+      overflow: hidden;
+    }
+
+    .haujzo-progress-bar {
+      width: 45%;
+      height: 100%;
+      border-radius: 999px;
+      background: #FF6200;
+      animation: haujzoLoad 1.2s ease-in-out infinite;
+    }
+
+    @keyframes haujzoLoad {
+      0% { transform: translateX(-100%); }
+      50% { transform: translateX(120%); }
+      100% { transform: translateX(250%); }
+    }
+  </style>
+</head>
+<body>
+  <!-- Branded Pre-Bootstrap Loading Screen -->
+  <div id="haujzo-web-splash" aria-label="Loading Haujzo Pro">
+    <div class="haujzo-splash-card">
+      <img class="haujzo-splash-logo" src="icons/Icon-192.png" alt="Haujzo Pro Logo">
+      <div class="haujzo-splash-subtitle">Driver &amp; Fleet Dispatch Portal</div>
+      <div class="haujzo-progress-track">
+        <div class="haujzo-progress-bar"></div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // Hide the HTML splash once Flutter paints its first frame
+    function hideHaujzoSplash() {
+      var splash = document.getElementById('haujzo-web-splash');
+      if (splash && !splash.classList.contains('hidden')) {
+        splash.classList.add('hidden');
+        setTimeout(function () {
+          if (splash && splash.parentNode) {
+            splash.parentNode.removeChild(splash);
+          }
+        }, 380);
+      }
+    }
+    window.addEventListener('flutter-first-frame', hideHaujzoSplash);
+    // Safety fallback in case the event is missed
+    setTimeout(hideHaujzoSplash, 12000);
+
+    // Clear stale Flutter PWA service workers (while preserving firebase-messaging-sw.js for Web Push)
+    (function () {
+      var hadControllingFlutterSw = false;
+      if ('serviceWorker' in navigator) {
+        var controller = navigator.serviceWorker.controller;
+        if (controller && controller.scriptURL && controller.scriptURL.indexOf('firebase-messaging-sw.js') === -1) {
+          hadControllingFlutterSw = true;
+        }
+        navigator.serviceWorker.getRegistrations().then(function (registrations) {
+          var unregisteredAny = false;
+          var tasks = [];
+          for (var i = 0; i < registrations.length; i++) {
+            var r = registrations[i];
+            var swUrl = (r.active && r.active.scriptURL) ||
+                        (r.waiting && r.waiting.scriptURL) ||
+                        (r.installing && r.installing.scriptURL) || '';
+            if (swUrl.indexOf('firebase-messaging-sw.js') === -1) {
+              unregisteredAny = true;
+              tasks.push(r.unregister());
+            }
+          }
+          if (hadControllingFlutterSw && unregisteredAny) {
+            Promise.all(tasks).then(function () {
+              try {
+                if (!sessionStorage.getItem('haujzo_sw_cleaned')) {
+                  sessionStorage.setItem('haujzo_sw_cleaned', '1');
+                  window.location.reload();
+                }
+              } catch (_) {}
+            });
+          }
+        });
+      }
+      if ('caches' in window) {
+        caches.keys().then(function (keys) {
+          for (var i = 0; i < keys.length; i++) {
+            var k = keys[i];
+            if (k.indexOf('firebase') === -1) {
+              caches.delete(k);
+            }
+          }
+        });
+      }
+
+      // Enable pre-registered Firebase App Check debug token on localhost / 127.0.0.1
+      if (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') {
+        self.FIREBASE_APPCHECK_DEBUG_TOKEN = '955ae9a9-10ef-467b-8c0f-970cc5331f88';
+      }
+
+      // Always load flutter_bootstrap.js with a cache-busting timestamp so new deployments take effect immediately
+      var bootstrapScript = document.createElement('script');
+      bootstrapScript.src = 'flutter_bootstrap.js?_t=' + Date.now();
+      bootstrapScript.async = true;
+      document.body.appendChild(bootstrapScript);
+    })();
+  </script>
+</body>
+</html>

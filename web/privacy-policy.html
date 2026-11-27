@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Privacy Policy - Haujzo Pro (Driver &amp; Fleet Partner App)</title>
+    <style>
+        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; line-height: 1.65; color: #1e293b; max-width: 860px; margin: 0 auto; padding: 40px 20px; background-color: #f8fafc; }
+        .container { background: #ffffff; padding: 36px 32px; border-radius: 16px; border: 1px solid #e2e8f0; box-shadow: 0 2px 8px rgba(0,0,0,0.03); }
+        h1 { color: #122F51; border-bottom: 3px solid #FF6200; padding-bottom: 12px; margin-top: 0; }
+        h2 { color: #122F51; margin-top: 32px; font-size: 20px; }
+        h3 { color: #1e436e; margin-top: 20px; font-size: 16px; }
+        p, li { font-size: 15px; color: #334155; }
+        ul { margin-bottom: 16px; padding-left: 22px; }
+        .disclosure-box { background-color: #fffbeb; border: 1.5px solid #f59e0b; border-radius: 12px; padding: 18px 20px; margin: 24px 0; }
+        .disclosure-box h3 { color: #92400e; margin-top: 0; }
+        .back-link { display: inline-block; margin-bottom: 20px; color: #122F51; text-decoration: none; font-weight: bold; }
+        .footer { margin-top: 40px; padding-top: 20px; border-top: 1px solid #e2e8f0; font-size: 13.5px; color: #64748b; text-align: center; }
+        a { color: #FF6200; text-decoration: none; font-weight: 600; }
+        a:hover { text-decoration: underline; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <a href="/" class="back-link">&larr; Back to Haujzo Pro</a>
+
+        <h1>Privacy Policy for Haujzo Pro</h1>
+        <p><strong>Driver &amp; Fleet Carrier Freight Dispatch Application</strong><br>
+        <strong>Effective Date: November 17, 2026</strong></p>
+
+        <p>Welcome to <strong>Haujzo Pro</strong> (“Haujzo Pro,” “Platform,” “we,” “our,” or “us”). This Privacy Policy explains how we collect, use, stream, store, and protect personal credentials, identity verification biometrics, financial settlement records, audio/photo communications, and geolocation telematics when you access or use the Haujzo Pro mobile and web application as an independent commercial driver, corporate fleet carrier, or company roster driver.</p>
+
+        <div class="disclosure-box">
+            <h3>Prominent Disclosure: Background Location Telematics</h3>
+            <p><strong>Haujzo Pro collects precise and approximate location data (<code>ACCESS_FINE_LOCATION</code>, <code>ACCESS_COARSE_LOCATION</code>, <code>ACCESS_BACKGROUND_LOCATION</code>) to enable real-time freight matching, continuous shipper shipment tracking, turn-by-turn route navigation, geofence arrival verification, and dispute telemetry EVEN WHEN THE APP IS CLOSED OR NOT IN USE (background location).</strong></p>
+            <ul>
+                <li><strong>When Collection Occurs:</strong> Live GPS coordinates, speed, and heading/bearing are streamed via Firebase Realtime Database and Cloud Firestore only when you are toggled <strong>"Online"</strong> or actively executing an assigned freight booking.</li>
+                <li><strong>Who Receives Your Location:</strong> Your live map pin, vehicle license plate, and ETA are visible to the booking Shipper (on the Haujzo Shipper app), your Corporate Fleet Manager (if applicable), and Haujzo Portal operations controllers.</li>
+                <li><strong>When Collection Stops:</strong> Background location streaming halts once you toggle <strong>"Offline"</strong> with no active trips remaining, or revoke location permission in your device settings.</li>
+            </ul>
+        </div>
+
+        <h2>1. Identity, Commercial License &amp; Didit Biometric KYC/KYB</h2>
+        <p>We collect your full name, email address, phone number, profile photo, vehicle make/model/license plate, Commercial Driver's License (CDL) number, license class, expiry date, and National ID/Passport details (or Corporate Registration/Tax ID and business address for Fleet Carriers).</p>
+        <p>Through our integration with <strong>Didit Protocol</strong> (<code>verification.didit.me</code>), we process government ID document images and 3D biometric facial liveness scans solely for identity verification, anti-impersonation, and regulatory compliance.</p>
+
+        <h2>2. Camera, Microphone (Voice Notes) &amp; Cargo Photos</h2>
+        <ul>
+            <li><strong>Camera &amp; Photos (<code>CAMERA</code>):</strong> Used only when you actively capture or upload your profile photo, complete Didit identity/document scans, or share cargo and waybill photos inside Trip Chat.</li>
+            <li><strong>Microphone (<code>RECORD_AUDIO</code>):</strong> Used strictly when you press and hold to record voice notes inside Trip Chat for shipper/receiver coordination. Audio clips are uploaded to encrypted Firebase Storage and accessible only to trip participants and Haujzo Portal dispute reviewers. Haujzo Pro never records audio passively or in the background.</li>
+        </ul>
+
+        <h2>3. Route Telematics, Geofencing &amp; Anti-Fraud Telemetry</h2>
+        <p>During active bookings, Haujzo Pro records route coordinates, distance traveled, ETA trajectories, and geofence entry/exit events at pickup, intermediate stops, and dropoff terminals. This telemetry validates sequential stage transitions, prevents GPS spoofing, substantiates demurrage reviews, and resolves cargo claims.</p>
+
+        <h2>4. Payout Wallets, Paystack Settlements &amp; Tax Ledgers</h2>
+        <p>We store your saved Mobile Money payout details (network provider, registered account name, and phone number) and transaction ledgers (gross fare, platform commission, net payout, commission settlements, and Official Freight Delivery Receipt PDFs). Online commission settlements are processed via <strong>Paystack</strong> under PCI-DSS security standards. We never collect or store your Mobile Money PIN, card CVV, or raw card numbers.</p>
+
+        <h2>5. Third-Party Processors &amp; Controlled Data Sharing</h2>
+        <p>We share only necessary operational data with:</p>
+        <ul>
+            <li><strong>Cargo Shippers (Haujzo App):</strong> First name, profile photo, rating, phone contact, truck details, and live trip GPS.</li>
+            <li><strong>Corporate Fleet Operators:</strong> Assigned truck/driver status and active trip progress for fleet roster drivers.</li>
+            <li><strong>Core Service Providers:</strong> Google Firebase (Authentication, Firestore, Realtime Database, Cloud Storage, Cloud Functions, Cloud Messaging, Crashlytics), Google Maps Platform, Didit Protocol (KYC/KYB), and Paystack (Payments).</li>
+            <li><strong>Legal Authorities:</strong> Where required by valid court order, law enforcement inquiry, or accident/contraband investigation.</li>
+        </ul>
+
+        <h2>6. Account &amp; Data Deletion</h2>
+        <p>You have the right to request permanent deletion of your account and personal data at any time:</p>
+        <ul>
+            <li><strong>In-App Deletion:</strong> Navigate to <strong>Profile &gt; Settings &gt; Account &amp; Data Deletion</strong> inside Haujzo Pro and submit a permanent deletion request.</li>
+            <li><strong>Web / Email Deletion Request:</strong> Visit our dedicated <a href="/account-deletion.html">Account &amp; Data Deletion Page</a> or email <a href="mailto:privacy@haujzo.com">privacy@haujzo.com</a> from your registered email address.</li>
+        </ul>
+        <p>Once active trips and pending platform commission balances are cleared, non-statutory personal identifiers (profile photo, contact details, saved Mobile Money wallets, push tokens, and live location pins) are permanently purged within 30 days. Completed freight waybills, official PDF tax receipts, and Paystack settlement references are legally retained or anonymized as required by commercial transport and tax regulations.</p>
+
+        <h2>7. Contact Information</h2>
+        <p>
+            <strong>Haujzo Pro Data Protection &amp; Operations Desk</strong><br>
+            Privacy / DPO Email: <a href="mailto:privacy@haujzo.com">privacy@haujzo.com</a><br>
+            Support Email: <a href="mailto:support@haujzo.com">support@haujzo.com</a>
+        </p>
+
+        <div class="footer">
+            &copy; 2026 Haujzo Logistics Ecosystem. All rights reserved. | <a href="/terms-of-service.html">Terms of Service</a> | <a href="/account-deletion.html">Account Deletion</a>
+        </div>
+    </div>
+</body>
+</html>

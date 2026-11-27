@@ -1,0 +1,112 @@
+name: truck_booking_drivers
+description: "A Driver App for Truck Booking and Freight Logistics."
+publish_to: 'none'
+
+version: 1.0.5+6
+
+environment:
+  sdk: ^3.8.1
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_web_plugins:
+    sdk: flutter
+
+  # Core State Management & Navigation
+  get: ^4.6.6
+  get_storage: ^2.1.1
+
+  # Firebase Suite
+  firebase_core: ^3.15.2
+  firebase_auth: ^5.5.1
+  cloud_firestore: ^5.6.2
+  firebase_database: ^11.3.1
+  firebase_storage: ^12.4.1
+  cloud_functions: ^5.2.1
+  firebase_messaging: ^15.2.1
+
+  # UI Components & Icons
+  cupertino_icons: ^1.0.8
+  iconsax: ^0.0.8
+  cached_network_image: ^3.3.1
+  lottie: ^3.1.2
+  shimmer: ^3.0.0
+  image_picker: ^1.1.2
+  file_picker: ^8.0.7
+
+  # Utilities & Services
+  http: ^1.2.1
+  intl: ^0.19.0
+  url_launcher: ^6.2.5
+  permission_handler: ^11.3.1
+  connectivity_plus: ^6.0.3
+  logger: ^2.4.0
+
+  # WebView for Didit Verification
+  webview_flutter: ^4.7.0
+  webview_flutter_android: ^3.16.1
+
+  # PDF & Printing
+  pdf: ^3.11.1
+  printing: ^5.13.2
+  web: ^1.1.1
+  universal_html: ^2.3.0
+
+  # Maps & Location
+  geolocator: ^12.0.0
+  google_maps_flutter: ^2.7.0
+  flutter_polyline_points: ^2.1.0
+  flutter_tts: ^4.2.1
+  record: ^6.2.1
+  audioplayers: ^6.7.1
+  path_provider: ^2.1.5
+  firebase_app_check: ^0.3.2+10
+  firebase_crashlytics: ^4.3.10
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+
+dependency_overrides:
+  archive: ^4.5.2
+
+flutter:
+  uses-material-design: true
+
+  assets:
+    - assets/logos/
+    - assets/images/
+    - assets/images/payment/
+    - assets/animations/
+    - assets/fonts/
+
+  fonts:
+    - family: Poppins
+      fonts:
+        - asset: assets/fonts/Poppins-Thin.ttf
+          weight: 100
+        - asset: assets/fonts/Poppins-ThinItalic.ttf
+          weight: 100
+          style: italic
+        - asset: assets/fonts/Poppins-Light.ttf
+          weight: 300
+        - asset: assets/fonts/Poppins-LightItalic.ttf
+          weight: 300
+          style: italic
+        - asset: assets/fonts/Poppins-Regular.ttf
+          weight: 400
+        - asset: assets/fonts/Poppins-Italic.ttf
+          weight: 400
+          style: italic
+        - asset: assets/fonts/Poppins-Bold.ttf
+          weight: 700
+        - asset: assets/fonts/Poppins-BoldItalic.ttf
+          weight: 700
+          style: italic
+        - asset: assets/fonts/Poppins-Black.ttf
+          weight: 900
+        - asset: assets/fonts/Poppins-BlackItalic.ttf
+          weight: 900
+          style: italic

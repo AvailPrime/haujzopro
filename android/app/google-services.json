@@ -1,0 +1,144 @@
+{
+  "project_info": {
+    "project_number": "674897217546",
+    "firebase_url": "https://trucks-9ba6d-default-rtdb.firebaseio.com",
+    "project_id": "trucks-9ba6d",
+    "storage_bucket": "trucks-9ba6d.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:674897217546:android:431e30b32aa8f93b7777f3",
+        "android_client_info": {
+          "package_name": "com.availprime.truck_booking"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "674897217546-5btr4u96iu174musgoc45ge9vb8ov7ss.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.availprime.truck_booking",
+            "certificate_hash": "b3af05c0553ff80b985396817add3b02713ca40c"
+          }
+        },
+        {
+          "client_id": "674897217546-29ovlhe4snqhllt8t8qccgh6e6clfpbn.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyB8ddNUznOwOe_E-v73z6m6cRP6urdhE3s"
+        },
+        {
+          "current_key": "AIzaSyAyrM3Za8WobAoWo8kaoGjw1-Ax8n3UKhA"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "674897217546-29ovlhe4snqhllt8t8qccgh6e6clfpbn.apps.googleusercontent.com",
+              "client_type": 3
+            },
+            {
+              "client_id": "674897217546-ehaop4kiq1kgg6oiqfov6b3pb3649d77.apps.googleusercontent.com",
+              "client_type": 2,
+              "ios_info": {
+                "bundle_id": "com.example.truckBooking"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:674897217546:android:f98e7703252b4b777777f3",
+        "android_client_info": {
+          "package_name": "com.example.truck_booking"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "674897217546-29ovlhe4snqhllt8t8qccgh6e6clfpbn.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyB8ddNUznOwOe_E-v73z6m6cRP6urdhE3s"
+        },
+        {
+          "current_key": "AIzaSyAyrM3Za8WobAoWo8kaoGjw1-Ax8n3UKhA"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "674897217546-29ovlhe4snqhllt8t8qccgh6e6clfpbn.apps.googleusercontent.com",
+              "client_type": 3
+            },
+            {
+              "client_id": "674897217546-ehaop4kiq1kgg6oiqfov6b3pb3649d77.apps.googleusercontent.com",
+              "client_type": 2,
+              "ios_info": {
+                "bundle_id": "com.example.truckBooking"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:674897217546:android:5369fca829ae545c7777f3",
+        "android_client_info": {
+          "package_name": "com.haujzopro.app"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "674897217546-6149eagtssni4fqs982kg1d4525hu27t.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.haujzopro.app",
+            "certificate_hash": "b3af05c0553ff80b985396817add3b02713ca40c"
+          }
+        },
+        {
+          "client_id": "674897217546-29ovlhe4snqhllt8t8qccgh6e6clfpbn.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyB8ddNUznOwOe_E-v73z6m6cRP6urdhE3s"
+        },
+        {
+          "current_key": "AIzaSyAyrM3Za8WobAoWo8kaoGjw1-Ax8n3UKhA"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "674897217546-29ovlhe4snqhllt8t8qccgh6e6clfpbn.apps.googleusercontent.com",
+              "client_type": 3
+            },
+            {
+              "client_id": "674897217546-ehaop4kiq1kgg6oiqfov6b3pb3649d77.apps.googleusercontent.com",
+              "client_type": 2,
+              "ios_info": {
+                "bundle_id": "com.example.truckBooking"
+              }
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
