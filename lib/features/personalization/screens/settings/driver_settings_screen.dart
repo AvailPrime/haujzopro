@@ -1,3 +1,4 @@
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
@@ -286,7 +287,7 @@ class DriverSettingsScreen extends StatelessWidget {
                 icon: Iconsax.info_circle,
                 iconColor: Colors.purple,
                 title: 'About Haujzo Pro Ecosystem',
-                subtitle: 'Driver & Carrier Edition v1.0.2+3 (Build 2026.11)',
+                subtitle: 'Driver & Carrier Edition v1.0.6+7 (Build 2026.11)',
                 trailing: const Icon(Iconsax.arrow_right_3, size: 14, color: Colors.grey),
                 onTap: () => Get.toNamed(AvailRoutes.aboutUs),
               ),
@@ -332,7 +333,7 @@ class DriverSettingsScreen extends StatelessWidget {
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    'v1.0.2+3 (Build 2026.11) • com.haujzopro.app',
+                    'v1.0.6+7 (Build 2026.11) • com.haujzopro.app',
                     style: TextStyle(fontSize: 10, color: Colors.grey.shade400),
                   ),
                 ],
@@ -362,6 +363,12 @@ class DriverSettingsScreen extends StatelessWidget {
         ? (storage.read('company_driver_phone') ?? '').toString()
         : (driver?.email.isNotEmpty == true ? driver!.email : (driver?.phoneNumber ?? ''));
 
+    final rawPhotoUrl = (driver?.profilePicture ?? '').trim();
+    final authPhotoUrl = (FirebaseAuth.instance.currentUser?.photoURL ?? '').trim();
+    final photoUrl = rawPhotoUrl.isNotEmpty
+        ? rawPhotoUrl
+        : (!_isCompanyDriver ? authPhotoUrl : '');
+
     final canWork = driver?.canWork ?? false;
     final commOwed = Get.isRegistered<DriverEarningsController>()
         ? Get.find<DriverEarningsController>().commissionOwed.value
@@ -385,17 +392,9 @@ class DriverSettingsScreen extends StatelessWidget {
         children: [
           Row(
             children: [
-              CircleAvatar(
-                radius: 22,
-                backgroundColor: AvailColors.primary,
-                child: Text(
-                  displayName.isNotEmpty ? displayName[0].toUpperCase() : 'H',
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontWeight: FontWeight.bold,
-                    fontSize: 18,
-                  ),
-                ),
+              _buildAccountAvatar(
+                photoUrl: photoUrl,
+                displayName: displayName,
               ),
               const SizedBox(width: 12),
               Expanded(
@@ -441,6 +440,62 @@ class DriverSettingsScreen extends StatelessWidget {
             ],
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildAccountAvatar({
+    required String photoUrl,
+    required String displayName,
+  }) {
+    final trimmedUrl = photoUrl.trim();
+    final hasValidUrl =
+        trimmedUrl.startsWith('http://') || trimmedUrl.startsWith('https://');
+    final initial =
+        displayName.trim().isNotEmpty ? displayName.trim()[0].toUpperCase() : 'H';
+
+    Widget initialFallback() => Center(
+          child: Text(
+            initial,
+            style: const TextStyle(
+              color: Colors.white,
+              fontWeight: FontWeight.bold,
+              fontSize: 18,
+            ),
+          ),
+        );
+
+    return Container(
+      width: 48,
+      height: 48,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        color: AvailColors.primary,
+        border: Border.all(
+          color: Colors.white.withValues(alpha: 0.35),
+          width: 1.5,
+        ),
+      ),
+      child: ClipOval(
+        child: hasValidUrl
+            ? CachedNetworkImage(
+                imageUrl: trimmedUrl,
+                width: 48,
+                height: 48,
+                fit: BoxFit.cover,
+                placeholder: (ctx, url) => const Center(
+                  child: SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(
+                      color: Colors.white,
+                      strokeWidth: 2,
+                    ),
+                  ),
+                ),
+                errorWidget: (ctx, url, err) => initialFallback(),
+              )
+            : initialFallback(),
       ),
     );
   }

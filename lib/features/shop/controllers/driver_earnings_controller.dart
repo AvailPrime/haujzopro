@@ -226,12 +226,19 @@ class DriverEarningsController extends GetxController with WidgetsBindingObserve
 
           final rawUserId = (data['userId']?.toString() ?? '').trim();
 
+          if (doc.id.startsWith('cx_') ||
+              rawStatus == 'cancelled' ||
+              rawStatus == 'canceled' ||
+              rawStatus == 'released' ||
+              rawStatus == 'rejected' ||
+              rawStatus == 'expired') {
+            continue;
+          }
+
           final isCompletedStatus = rawStatus == 'delivered' ||
               rawStatus == 'completed' ||
               rawStatus == 'finished' ||
-              rawStatus == 'ended' ||
-              rawStatus == 'done' ||
-              rawStatus == 'paid';
+              rawStatus == 'done';
 
           final isMatchingDriver = (rawDriverId.isNotEmpty && rawDriverId == driverId) ||
               (rawUserId.isNotEmpty && rawUserId == driverId);
@@ -239,7 +246,9 @@ class DriverEarningsController extends GetxController with WidgetsBindingObserve
           if (isCompletedStatus && isMatchingDriver) {
             try {
               final booking = BookingModel.fromSnapshot(doc);
-              bookings.add(booking);
+              if (booking.isCompletedStatus && !booking.isCancelledStatus && !booking.isCancelledRecord) {
+                bookings.add(booking);
+              }
             } catch (e) {
               if (kDebugMode) print('[EARNINGS DEBUG] -> Error parsing booking doc [${doc.id}]: $e');
             }

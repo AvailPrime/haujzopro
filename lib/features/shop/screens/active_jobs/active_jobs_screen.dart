@@ -15,240 +15,317 @@ import '../../models/booking_model.dart';
 import '../chat/trip_chat_screen.dart';
 import 'active_job_detail_screen.dart';
 
-class ActiveJobsScreen extends StatelessWidget {
+class ActiveJobsScreen extends StatefulWidget {
   const ActiveJobsScreen({super.key});
 
   @override
+  State<ActiveJobsScreen> createState() => _ActiveJobsScreenState();
+}
+
+class _ActiveJobsScreenState extends State<ActiveJobsScreen>
+    with SingleTickerProviderStateMixin {
+  late final ActiveJobsController _controller;
+  late final TabController _tabController;
+  int _selectedTabIndex = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = Get.isRegistered<ActiveJobsController>()
+        ? Get.find<ActiveJobsController>()
+        : Get.put(ActiveJobsController());
+    _tabController = TabController(length: 3, vsync: this);
+    _tabController.addListener(_handleTabChange);
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _controller.ensureSubscribed();
+    });
+  }
+
+  void _handleTabChange() {
+    if (!mounted) return;
+    if (_selectedTabIndex != _tabController.index) {
+      setState(() {
+        _selectedTabIndex = _tabController.index;
+      });
+    }
+  }
+
+  void _jumpToTab(int index) {
+    if (index < 0 || index >= _tabController.length) return;
+    if (_tabController.index != index) {
+      _tabController.animateTo(index);
+    }
+  }
+
+  Future<void> _handleRefresh() async {
+    _controller.fetchActiveJobs(forceRefresh: true);
+    await Future.delayed(const Duration(milliseconds: 500));
+  }
+
+  @override
+  void dispose() {
+    _tabController.removeListener(_handleTabChange);
+    _tabController.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final controller = Get.put(ActiveJobsController());
     final isCompanyDriver = GetStorage().read('is_company_driver') == true;
     final isDesktop = SiteLayout.isDesktop(context);
     final canPop = Navigator.of(context).canPop();
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      controller.fetchActiveJobs();
-    });
-
-    return DefaultTabController(
-      length: 3,
-      child: Scaffold(
-        backgroundColor: isDark ? const Color(0xFF0A101D) : const Color(0xFFF8FAFC),
-        drawer: isDesktop && canPop ? const WebDrawer() : null,
-        appBar: isDesktop && !canPop
-            ? null
-            : AppBar(
-                title: Text(
-                  isCompanyDriver ? 'My Assigned Tasks' : 'Manage Jobs & Tasks',
-                  style: TextStyle(color: isDark ? Colors.white : Colors.black, fontWeight: FontWeight.w900, fontSize: 18),
+    return Scaffold(
+      backgroundColor: isDark ? const Color(0xFF0A101D) : const Color(0xFFF8FAFC),
+      drawer: isDesktop && canPop ? const WebDrawer() : null,
+      appBar: isDesktop && !canPop
+          ? null
+          : AppBar(
+              title: Text(
+                isCompanyDriver ? 'My Assigned Tasks' : 'Manage Jobs & Tasks',
+                style: TextStyle(
+                  color: isDark ? Colors.white : Colors.black,
+                  fontWeight: FontWeight.w900,
+                  fontSize: 18,
                 ),
-                backgroundColor: isDark ? const Color(0xFF0F172A) : Colors.white,
-                iconTheme: IconThemeData(color: isDark ? Colors.white : Colors.black),
-                elevation: 0.5,
-                actions: [
-                  const NotificationBellIcon(),
-                  if (isCompanyDriver) ...[
-                    IconButton(
-                      icon: const Icon(Iconsax.logout, color: Colors.red, size: 20),
-                      tooltip: 'Log Out',
-                      onPressed: () => _showLogoutDialog(context),
-                    ),
-                    const SizedBox(width: 4),
-                  ],
-                ],
               ),
-        body: ResponsiveContentContainer(
-          maxWidth: 1100,
-          child: RefreshIndicator(
-          color: AvailColors.primary,
-          onRefresh: () async {
-            controller.fetchActiveJobs();
-            await Future.delayed(const Duration(milliseconds: 600));
-          },
-          child: Obx(() {
-            if (controller.isLoading.value &&
-                controller.activeBookings.isEmpty &&
-                controller.completedBookings.isEmpty &&
-                controller.cancelledBookings.isEmpty) {
-              return const Center(child: CircularProgressIndicator(color: AvailColors.primary));
-            }
-
-            final activeCount = controller.activeBookings.length;
-            final completedCount = controller.completedBookings.length;
-            final cancelledCount = controller.cancelledBookings.length;
-
-            return Column(
-              children: [
-                // 1. Freight Overview Summary Header Bar
-                _buildSummaryStatsHeader(context, controller, activeCount, completedCount),
-
-                // 2. Structured 3-Tab Selector Bar
-                Container(
-                  decoration: BoxDecoration(
-                    color: Theme.of(context).brightness == Brightness.dark
-                        ? const Color(0xFF0F172A)
-                        : Colors.white,
-                    border: Border(
-                      bottom: BorderSide(
-                        color: Theme.of(context).brightness == Brightness.dark
-                            ? const Color(0xFF1E293B)
-                            : const Color(0xFFE2E8F0),
-                        width: 1,
-                      ),
-                    ),
+              backgroundColor: isDark ? const Color(0xFF0F172A) : Colors.white,
+              iconTheme: IconThemeData(color: isDark ? Colors.white : Colors.black),
+              elevation: 0.5,
+              actions: [
+                const NotificationBellIcon(),
+                if (isCompanyDriver) ...[
+                  IconButton(
+                    icon: const Icon(Iconsax.logout, color: Colors.red, size: 20),
+                    tooltip: 'Log Out',
+                    onPressed: () => _showLogoutDialog(context),
                   ),
-                  child: TabBar(
-                    labelColor: AvailColors.primary,
-                    unselectedLabelColor: Theme.of(context).brightness == Brightness.dark
-                        ? Colors.grey.shade400
-                        : const Color(0xFF64748B),
-                    indicatorColor: AvailColors.primary,
-                    indicatorWeight: 3,
-                    labelStyle: const TextStyle(
-                      fontFamily: 'Poppins',
-                      fontWeight: FontWeight.w700,
-                      fontSize: 12.5,
-                    ),
-                    unselectedLabelStyle: const TextStyle(
-                      fontFamily: 'Poppins',
-                      fontWeight: FontWeight.w500,
-                      fontSize: 12.5,
-                    ),
-                    tabs: [
-                      Tab(
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            const Text('Active'),
-                            if (activeCount > 0) ...[
-                              const SizedBox(width: 6),
-                              Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                                decoration: BoxDecoration(
-                                  color: const Color(0xFF16A34A),
-                                  borderRadius: BorderRadius.circular(10),
-                                ),
-                                child: Text(
-                                  '$activeCount',
-                                  style: const TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 10,
-                                    fontWeight: FontWeight.w700,
-                                    fontFamily: 'Poppins',
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ],
-                        ),
-                      ),
-                      Tab(
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            const Text('Completed'),
-                            if (completedCount > 0) ...[
-                              const SizedBox(width: 6),
-                              Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                                decoration: BoxDecoration(
-                                  color: AvailColors.primary.withValues(alpha: 0.15),
-                                  borderRadius: BorderRadius.circular(10),
-                                ),
-                                child: Text(
-                                  '$completedCount',
-                                  style: const TextStyle(
-                                    color: AvailColors.primary,
-                                    fontSize: 10,
-                                    fontWeight: FontWeight.w700,
-                                    fontFamily: 'Poppins',
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ],
-                        ),
-                      ),
-                      Tab(
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            const Text('Cancelled'),
-                            if (cancelledCount > 0) ...[
-                              const SizedBox(width: 6),
-                              Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                                decoration: BoxDecoration(
-                                  color: Colors.red.withValues(alpha: 0.12),
-                                  borderRadius: BorderRadius.circular(10),
-                                ),
-                                child: Text(
-                                  '$cancelledCount',
-                                  style: TextStyle(
-                                    color: Colors.red.shade700,
-                                    fontSize: 10,
-                                    fontWeight: FontWeight.w700,
-                                    fontFamily: 'Poppins',
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-
-                // 3. Tab Views with Structured Job Cards
-                Expanded(
-                  child: TabBarView(
-                    children: [
-                      // Tab 1: Active Tasks
-                      _buildBookingsListView(
-                        context,
-                        controller.activeBookings,
-                        isCompanyDriver ? 'No assigned tasks yet.' : 'No active freight tasks in progress.',
-                        isCompanyDriver
-                            ? 'Your company fleet manager has not dispatched a delivery task to your truck yet.'
-                            : 'Go online on the Driver Dashboard map to accept available jobs.',
-                        Iconsax.truck_fast,
-                      ),
-                      // Tab 2: Completed Trips
-                      _buildBookingsListView(
-                        context,
-                        controller.completedBookings,
-                        'No completed trips recorded yet.',
-                        'Finished freight shipments and waybill receipts will be archived here.',
-                        Iconsax.verify,
-                      ),
-                      // Tab 3: Cancelled / Released Trips
-                      _buildBookingsListView(
-                        context,
-                        controller.cancelledBookings,
-                        'No cancelled or released freight tasks.',
-                        'Released jobs return back to the available map pool.',
-                        Iconsax.close_circle,
-                      ),
-                    ],
-                  ),
-                ),
+                  const SizedBox(width: 4),
+                ],
               ],
+            ),
+      body: ResponsiveContentContainer(
+        maxWidth: 1100,
+        child: Obx(() {
+          // Strict defensive per-tab invariants (guarantees zero cross-tab bleed)
+          final activeJobs = _controller.activeBookings
+              .where((b) => b.isActiveStatus)
+              .toList(growable: false);
+          final completedJobs = _controller.completedBookings
+              .where((b) => b.isCompletedStatus)
+              .toList(growable: false);
+          final cancelledJobs = _controller.cancelledBookings
+              .where((b) => b.isCancelledStatus)
+              .toList(growable: false);
+
+          if (_controller.isLoading.value &&
+              activeJobs.isEmpty &&
+              completedJobs.isEmpty &&
+              cancelledJobs.isEmpty) {
+            return const Center(
+              child: CircularProgressIndicator(color: AvailColors.primary),
             );
-          }),
-        ),
-        ),
+          }
+
+          final activeCount = activeJobs.length;
+          final completedCount = completedJobs.length;
+          final cancelledCount = cancelledJobs.length;
+
+          return Column(
+            children: [
+              // 1. Tappable Freight Overview Summary Header Bar
+              _buildSummaryStatsHeader(
+                context,
+                activeCount: activeCount,
+                completedCount: completedCount,
+                cancelledCount: cancelledCount,
+              ),
+
+              // 2. Structured 3-Tab Status Selector Bar
+              Container(
+                decoration: BoxDecoration(
+                  color: isDark ? const Color(0xFF0F172A) : Colors.white,
+                  border: Border(
+                    bottom: BorderSide(
+                      color: isDark
+                          ? const Color(0xFF1E293B)
+                          : const Color(0xFFE2E8F0),
+                      width: 1,
+                    ),
+                  ),
+                ),
+                child: TabBar(
+                  controller: _tabController,
+                  labelColor: _getTabAccentColor(_selectedTabIndex),
+                  unselectedLabelColor: isDark
+                      ? Colors.grey.shade400
+                      : const Color(0xFF64748B),
+                  indicatorColor: _getTabAccentColor(_selectedTabIndex),
+                  indicatorWeight: 3,
+                  dividerColor: Colors.transparent,
+                  labelPadding: const EdgeInsets.symmetric(horizontal: 6),
+                  labelStyle: const TextStyle(
+                    fontFamily: 'Poppins',
+                    fontWeight: FontWeight.w700,
+                    fontSize: 12.5,
+                  ),
+                  unselectedLabelStyle: const TextStyle(
+                    fontFamily: 'Poppins',
+                    fontWeight: FontWeight.w500,
+                    fontSize: 12.5,
+                  ),
+                  tabs: [
+                    _buildStatusTab(
+                      label: 'Active',
+                      count: activeCount,
+                      isSelected: _selectedTabIndex == 0,
+                      activeBg: const Color(0xFF16A34A),
+                      activeFg: Colors.white,
+                      idleBg: const Color(0xFF16A34A).withValues(alpha: 0.14),
+                      idleFg: isDark ? const Color(0xFF4ADE80) : const Color(0xFF15803D),
+                    ),
+                    _buildStatusTab(
+                      label: 'Completed',
+                      count: completedCount,
+                      isSelected: _selectedTabIndex == 1,
+                      activeBg: const Color(0xFF0284C7),
+                      activeFg: Colors.white,
+                      idleBg: const Color(0xFF0284C7).withValues(alpha: 0.14),
+                      idleFg: isDark ? const Color(0xFF38BDF8) : const Color(0xFF0369A1),
+                    ),
+                    _buildStatusTab(
+                      label: 'Cancelled',
+                      count: cancelledCount,
+                      isSelected: _selectedTabIndex == 2,
+                      activeBg: const Color(0xFFDC2626),
+                      activeFg: Colors.white,
+                      idleBg: Colors.red.withValues(alpha: 0.12),
+                      idleFg: isDark ? const Color(0xFFF87171) : Colors.red.shade700,
+                    ),
+                  ],
+                ),
+              ),
+
+              // 3. Strictly Isolated Tab Views with Structured Job Cards
+              Expanded(
+                child: TabBarView(
+                  controller: _tabController,
+                  children: [
+                    // Tab 1: Active Tasks (Strictly ongoing dispatched trips only)
+                    _buildBookingsListView(
+                      context,
+                      tabKey: 'active',
+                      bookings: activeJobs,
+                      emptyTitle: isCompanyDriver
+                          ? 'No assigned tasks yet.'
+                          : 'No active freight tasks in progress.',
+                      emptySubtitle: isCompanyDriver
+                          ? 'Your company fleet manager has not dispatched a delivery task to your truck yet.'
+                          : 'Go online on the Driver Dashboard map to accept available jobs.',
+                      emptyIcon: Iconsax.truck_fast,
+                    ),
+                    // Tab 2: Completed Trips
+                    _buildBookingsListView(
+                      context,
+                      tabKey: 'completed',
+                      bookings: completedJobs,
+                      emptyTitle: 'No completed trips recorded yet.',
+                      emptySubtitle:
+                          'Finished freight shipments and waybill receipts will be archived here.',
+                      emptyIcon: Iconsax.verify,
+                    ),
+                    // Tab 3: Cancelled / Released Trips
+                    _buildBookingsListView(
+                      context,
+                      tabKey: 'cancelled',
+                      bookings: cancelledJobs,
+                      emptyTitle: 'No cancelled or released freight tasks.',
+                      emptySubtitle:
+                          'Released jobs return back to the available map pool.',
+                      emptyIcon: Iconsax.close_circle,
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          );
+        }),
       ),
     );
   }
 
-  /// Top Summary Header Card
-  Widget _buildSummaryStatsHeader(BuildContext context, ActiveJobsController controller, int activeCount, int completedCount) {
+  Color _getTabAccentColor(int tabIndex) {
+    switch (tabIndex) {
+      case 0:
+        return const Color(0xFF16A34A);
+      case 1:
+        return const Color(0xFF0284C7);
+      case 2:
+        return const Color(0xFFDC2626);
+      default:
+        return AvailColors.primary;
+    }
+  }
+
+  Tab _buildStatusTab({
+    required String label,
+    required int count,
+    required bool isSelected,
+    required Color activeBg,
+    required Color activeFg,
+    required Color idleBg,
+    required Color idleFg,
+  }) {
+    return Tab(
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Flexible(
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+          if (count > 0) ...[
+            const SizedBox(width: 5),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 6.5, vertical: 1.5),
+              decoration: BoxDecoration(
+                color: isSelected ? activeBg : idleBg,
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Text(
+                '$count',
+                style: TextStyle(
+                  color: isSelected ? activeFg : idleFg,
+                  fontSize: 10,
+                  fontWeight: FontWeight.w700,
+                  fontFamily: 'Poppins',
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  /// Top Summary Header Card (Tappable to switch directly to each job status tab)
+  Widget _buildSummaryStatsHeader(
+    BuildContext context, {
+    required int activeCount,
+    required int completedCount,
+    required int cancelledCount,
+  }) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
       decoration: BoxDecoration(
         color: isDark ? const Color(0xFF0F172A) : Colors.white,
         border: Border(
@@ -265,18 +342,37 @@ class ActiveJobsScreen extends StatelessWidget {
               context: context,
               icon: Iconsax.truck_fast,
               iconColor: activeCount > 0 ? const Color(0xFF16A34A) : Colors.grey,
-              label: 'ACTIVE DISPATCH',
+              accentColor: const Color(0xFF16A34A),
+              label: 'ACTIVE',
               value: '$activeCount Job${activeCount == 1 ? "" : "s"}',
+              isSelected: _selectedTabIndex == 0,
+              onTap: () => _jumpToTab(0),
             ),
           ),
-          const SizedBox(width: 12),
+          const SizedBox(width: 8),
           Expanded(
             child: _buildHeaderMiniStat(
               context: context,
               icon: Iconsax.verify,
               iconColor: const Color(0xFF0284C7),
-              label: 'DELIVERED TRIPS',
-              value: '$completedCount Completed',
+              accentColor: const Color(0xFF0284C7),
+              label: 'DELIVERED',
+              value: '$completedCount Trip${completedCount == 1 ? "" : "s"}',
+              isSelected: _selectedTabIndex == 1,
+              onTap: () => _jumpToTab(1),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: _buildHeaderMiniStat(
+              context: context,
+              icon: Iconsax.close_circle,
+              iconColor: cancelledCount > 0 ? const Color(0xFFDC2626) : Colors.grey,
+              accentColor: const Color(0xFFDC2626),
+              label: 'CANCELLED',
+              value: '$cancelledCount',
+              isSelected: _selectedTabIndex == 2,
+              onTap: () => _jumpToTab(2),
             ),
           ),
         ],
@@ -288,154 +384,233 @@ class ActiveJobsScreen extends StatelessWidget {
     required BuildContext context,
     required IconData icon,
     required Color iconColor,
+    required Color accentColor,
     required String label,
     required String value,
+    required bool isSelected,
+    required VoidCallback onTap,
   }) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-      decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF1E293B) : const Color(0xFFF8FAFC),
+    return Material(
+      color: Colors.transparent,
+      borderRadius: BorderRadius.circular(14),
+      child: InkWell(
+        onTap: onTap,
         borderRadius: BorderRadius.circular(14),
-        border: Border.all(
-          color: isDark ? const Color(0xFF334155) : const Color(0xFFE2E8F0),
-          width: 1,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 180),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+          decoration: BoxDecoration(
+            color: isSelected
+                ? accentColor.withValues(alpha: isDark ? 0.14 : 0.08)
+                : (isDark ? const Color(0xFF1E293B) : const Color(0xFFF8FAFC)),
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(
+              color: isSelected
+                  ? accentColor.withValues(alpha: 0.55)
+                  : (isDark ? const Color(0xFF334155) : const Color(0xFFE2E8F0)),
+              width: isSelected ? 1.4 : 1,
+            ),
+          ),
+          child: Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(6.5),
+                decoration: BoxDecoration(
+                  color: iconColor.withValues(alpha: 0.14),
+                  shape: BoxShape.circle,
+                ),
+                child: Icon(icon, color: iconColor, size: 16),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      label,
+                      style: TextStyle(
+                        fontWeight: FontWeight.w700,
+                        fontSize: 9,
+                        fontFamily: 'Poppins',
+                        color: isSelected
+                            ? accentColor
+                            : (isDark ? Colors.grey.shade400 : const Color(0xFF64748B)),
+                        letterSpacing: 0.4,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    const SizedBox(height: 1),
+                    Text(
+                      value,
+                      style: TextStyle(
+                        fontWeight: FontWeight.w700,
+                        fontSize: 12.5,
+                        fontFamily: 'Poppins',
+                        color: isDark ? Colors.white : const Color(0xFF0F172A),
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
         ),
-      ),
-      child: Row(
-        children: [
-          Container(
-            padding: const EdgeInsets.all(8),
-            decoration: BoxDecoration(
-              color: iconColor.withValues(alpha: 0.14),
-              shape: BoxShape.circle,
-            ),
-            child: Icon(icon, color: iconColor, size: 18),
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  label,
-                  style: TextStyle(
-                    fontWeight: FontWeight.w700,
-                    fontSize: 9.5,
-                    fontFamily: 'Poppins',
-                    color: isDark ? Colors.grey.shade400 : const Color(0xFF64748B),
-                    letterSpacing: 0.5,
-                  ),
-                ),
-                const SizedBox(height: 1),
-                Text(
-                  value,
-                  style: TextStyle(
-                    fontWeight: FontWeight.w700,
-                    fontSize: 13.5,
-                    fontFamily: 'Poppins',
-                    color: isDark ? Colors.white : const Color(0xFF0F172A),
-                  ),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ],
-            ),
-          ),
-        ],
       ),
     );
   }
 
   Widget _buildBookingsListView(
-    BuildContext context,
-    List<BookingModel> bookings,
-    String emptyTitle,
-    String emptySubtitle,
-    IconData emptyIcon,
-  ) {
+    BuildContext context, {
+    required String tabKey,
+    required List<BookingModel> bookings,
+    required String emptyTitle,
+    required String emptySubtitle,
+    required IconData emptyIcon,
+  }) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     if (bookings.isEmpty) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(32),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Container(
-                padding: const EdgeInsets.all(20),
-                decoration: BoxDecoration(
-                  color: isDark ? const Color(0xFF1E293B) : Colors.white,
-                  shape: BoxShape.circle,
-                  border: Border.all(color: isDark ? const Color(0xFF334155) : Colors.grey.shade200),
-                  boxShadow: [
-                    BoxShadow(color: Colors.black.withValues(alpha: isDark ? 0.25 : 0.03), blurRadius: 10, offset: const Offset(0, 4)),
-                  ],
-                ),
-                child: Icon(emptyIcon, size: 40, color: isDark ? Colors.grey.shade400 : Colors.grey.shade400),
+      return RefreshIndicator(
+        color: AvailColors.primary,
+        onRefresh: _handleRefresh,
+        child: ListView(
+          key: PageStorageKey('tasks_tab_${tabKey}_empty'),
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 72),
+          children: [
+            Center(
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(20),
+                    decoration: BoxDecoration(
+                      color: isDark ? const Color(0xFF1E293B) : Colors.white,
+                      shape: BoxShape.circle,
+                      border: Border.all(
+                        color: isDark ? const Color(0xFF334155) : Colors.grey.shade200,
+                      ),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: isDark ? 0.25 : 0.03),
+                          blurRadius: 10,
+                          offset: const Offset(0, 4),
+                        ),
+                      ],
+                    ),
+                    child: Icon(emptyIcon, size: 40, color: Colors.grey.shade400),
+                  ),
+                  const SizedBox(height: 16),
+                  Text(
+                    emptyTitle,
+                    style: TextStyle(
+                      color: isDark ? Colors.white : Colors.black87,
+                      fontSize: 15,
+                      fontWeight: FontWeight.bold,
+                    ),
+                    textAlign: TextAlign.center,
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    emptySubtitle,
+                    style: TextStyle(
+                      color: isDark ? Colors.grey.shade400 : Colors.grey.shade600,
+                      fontSize: 12,
+                    ),
+                    textAlign: TextAlign.center,
+                  ),
+                ],
               ),
-              const SizedBox(height: 16),
-              Text(emptyTitle, style: TextStyle(color: isDark ? Colors.white : Colors.black87, fontSize: 15, fontWeight: FontWeight.bold)),
-              const SizedBox(height: 6),
-              Text(
-                emptySubtitle,
-                style: TextStyle(color: isDark ? Colors.grey.shade400 : Colors.grey.shade600, fontSize: 12),
-                textAlign: TextAlign.center,
-              ),
-            ],
-          ),
+            ),
+          ],
         ),
       );
     }
 
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final isWide = constraints.maxWidth >= 720;
-        if (!isWide) {
+    return RefreshIndicator(
+      color: AvailColors.primary,
+      onRefresh: _handleRefresh,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final isWide = constraints.maxWidth >= 720;
+          if (!isWide) {
+            return ListView.builder(
+              key: PageStorageKey('tasks_tab_$tabKey'),
+              physics: const AlwaysScrollableScrollPhysics(),
+              padding: const EdgeInsets.all(AvailSizes.defaultspace),
+              itemCount: bookings.length,
+              itemBuilder: (context, index) {
+                final booking = bookings[index];
+                return KeyedSubtree(
+                  key: ValueKey('${tabKey}_${booking.id}'),
+                  child: _buildStructuredTaskCard(context, booking),
+                );
+              },
+            );
+          }
+
+          final rowCount = (bookings.length / 2).ceil();
           return ListView.builder(
+            key: PageStorageKey('tasks_tab_${tabKey}_wide'),
+            physics: const AlwaysScrollableScrollPhysics(),
             padding: const EdgeInsets.all(AvailSizes.defaultspace),
-            itemCount: bookings.length,
-            itemBuilder: (context, index) {
-              return _buildStructuredTaskCard(context, bookings[index]);
+            itemCount: rowCount,
+            itemBuilder: (context, rowIndex) {
+              final firstIndex = rowIndex * 2;
+              final secondIndex = firstIndex + 1;
+              final firstBooking = bookings[firstIndex];
+              final secondBooking =
+                  secondIndex < bookings.length ? bookings[secondIndex] : null;
+              return Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: KeyedSubtree(
+                      key: ValueKey('${tabKey}_${firstBooking.id}'),
+                      child: _buildStructuredTaskCard(context, firstBooking),
+                    ),
+                  ),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: secondBooking != null
+                        ? KeyedSubtree(
+                            key: ValueKey('${tabKey}_${secondBooking.id}'),
+                            child: _buildStructuredTaskCard(context, secondBooking),
+                          )
+                        : const SizedBox.shrink(),
+                  ),
+                ],
+              );
             },
           );
-        }
-
-        final rowCount = (bookings.length / 2).ceil();
-        return ListView.builder(
-          padding: const EdgeInsets.all(AvailSizes.defaultspace),
-          itemCount: rowCount,
-          itemBuilder: (context, rowIndex) {
-            final firstIndex = rowIndex * 2;
-            final secondIndex = firstIndex + 1;
-            return Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Expanded(child: _buildStructuredTaskCard(context, bookings[firstIndex])),
-                const SizedBox(width: 14),
-                Expanded(
-                  child: secondIndex < bookings.length
-                      ? _buildStructuredTaskCard(context, bookings[secondIndex])
-                      : const SizedBox.shrink(),
-                ),
-              ],
-            );
-          },
-        );
-      },
+        },
+      ),
     );
   }
 
   /// Enterprise Freight Job Card with Route Timeline Component
   Widget _buildStructuredTaskCard(BuildContext context, BookingModel booking) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final statusColor = _getStatusColor(booking.status);
-    final statusLabel = _getStatusLabel(booking.status);
-    final displayId = booking.bookingId.isNotEmpty
-        ? booking.bookingId
-        : (booking.id.length > 8 ? booking.id.substring(0, 8).toUpperCase() : booking.id.toUpperCase());
+    final statusColor = _getStatusColor(booking);
+    final statusLabel = _getStatusLabel(booking);
+
+    String rawDisplayId = booking.bookingId.trim();
+    if (rawDisplayId.isEmpty) {
+      if (booking.id.startsWith('cx_')) {
+        final parts = booking.id.split('_');
+        rawDisplayId = parts.length > 1 ? parts[1] : booking.id;
+      } else {
+        rawDisplayId = booking.id;
+      }
+    }
+    final displayId = rawDisplayId.length > 10 && !rawDisplayId.contains('-')
+        ? rawDisplayId.substring(0, 8).toUpperCase()
+        : rawDisplayId.toUpperCase();
     final isCash = (booking.paymentMethod ?? '').toLowerCase().contains('cash');
 
     return Container(
@@ -852,51 +1027,53 @@ class ActiveJobsScreen extends StatelessWidget {
                     ),
                     Row(
                       children: [
-                        Stack(
-                          clipBehavior: Clip.none,
-                          children: [
-                            InkWell(
-                              onTap: () =>
-                                  Get.to(() => TripChatScreen(booking: booking)),
-                              borderRadius: BorderRadius.circular(10),
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(
-                                    horizontal: 10, vertical: 6),
-                                decoration: BoxDecoration(
-                                  color: AvailColors.primary
-                                      .withValues(alpha: 0.14),
-                                  borderRadius: BorderRadius.circular(10),
-                                  border: Border.all(
-                                      color: AvailColors.primary
-                                          .withValues(alpha: 0.45)),
-                                ),
-                                child: const Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Icon(Iconsax.messages_2,
-                                        size: 13, color: AvailColors.primary),
-                                    SizedBox(width: 5),
-                                    Text(
-                                      'Trip Chat',
-                                      style: TextStyle(
-                                        fontSize: 10.5,
-                                        fontWeight: FontWeight.w800,
-                                        color: AvailColors.primary,
+                        if (booking.isChatActive) ...[
+                          Stack(
+                            clipBehavior: Clip.none,
+                            children: [
+                              InkWell(
+                                onTap: () =>
+                                    Get.to(() => TripChatScreen(booking: booking)),
+                                borderRadius: BorderRadius.circular(10),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 10, vertical: 6),
+                                  decoration: BoxDecoration(
+                                    color: AvailColors.primary
+                                        .withValues(alpha: 0.14),
+                                    borderRadius: BorderRadius.circular(10),
+                                    border: Border.all(
+                                        color: AvailColors.primary
+                                            .withValues(alpha: 0.45)),
+                                  ),
+                                  child: const Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(Iconsax.messages_2,
+                                          size: 13, color: AvailColors.primary),
+                                      SizedBox(width: 5),
+                                      Text(
+                                        'Trip Chat',
+                                        style: TextStyle(
+                                          fontSize: 10.5,
+                                          fontWeight: FontWeight.w800,
+                                          color: AvailColors.primary,
+                                        ),
                                       ),
-                                    ),
-                                  ],
+                                    ],
+                                  ),
                                 ),
                               ),
-                            ),
-                            Positioned(
-                              right: -5,
-                              top: -5,
-                              child:
-                                  UnreadChatBadge(booking: booking, compact: true),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(width: 10),
+                              Positioned(
+                                right: -5,
+                                top: -5,
+                                child:
+                                    UnreadChatBadge(booking: booking, compact: true),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(width: 10),
+                        ],
                         Text(
                           'View Details',
                           style: TextStyle(fontSize: 11, fontWeight: FontWeight.w900, color: AvailColors.primary),
@@ -915,41 +1092,67 @@ class ActiveJobsScreen extends StatelessWidget {
     );
   }
 
-  Color _getStatusColor(String status) {
-    switch (status.toLowerCase().trim()) {
+  Color _getStatusColor(BookingModel booking) {
+    if (booking.isCancelledStatus) return const Color(0xFFDC2626);
+    if (booking.isCompletedStatus) return const Color(0xFF16A34A);
+
+    switch (booking.normalizedStatus) {
       case 'confirmed':
+      case 'accepted':
+      case 'assigned':
+      case 'dispatched':
         return const Color(0xFF8B5CF6);
       case 'onthewaytopickup':
+      case 'enroute':
+      case 'enroutepickup':
+      case 'arrivedpickup':
+      case 'arrivedatpickup':
+      case 'arrived':
+      case 'loading':
         return const Color(0xFF3B82F6);
       case 'pickedup':
+      case 'loaded':
       case 'intransit':
+      case 'inprogress':
+      case 'started':
+      case 'arriveddropoff':
+      case 'unloading':
         return const Color(0xFF10B981);
-      case 'delivered':
-      case 'completed':
-        return Colors.green;
-      case 'cancelled':
-        return Colors.red;
       default:
         return Colors.orange;
     }
   }
 
-  String _getStatusLabel(String status) {
-    switch (status.toLowerCase().trim()) {
+  String _getStatusLabel(BookingModel booking) {
+    if (booking.isCancelledStatus) return 'CANCELLED';
+    if (booking.isCompletedStatus) return 'DELIVERED';
+
+    switch (booking.normalizedStatus) {
       case 'confirmed':
+      case 'accepted':
+      case 'assigned':
+      case 'dispatched':
         return 'ASSIGNED';
       case 'onthewaytopickup':
+      case 'enroute':
+      case 'enroutepickup':
         return 'EN ROUTE PICKUP';
+      case 'arrivedpickup':
+      case 'arrivedatpickup':
+      case 'arrived':
+      case 'loading':
+        return 'AT PICKUP';
       case 'pickedup':
+      case 'loaded':
       case 'intransit':
+      case 'inprogress':
+      case 'started':
         return 'IN TRANSIT';
-      case 'delivered':
-      case 'completed':
-        return 'DELIVERED';
-      case 'cancelled':
-        return 'CANCELLED';
+      case 'arriveddropoff':
+      case 'unloading':
+        return 'AT DROPOFF';
       default:
-        return status.toUpperCase();
+        return booking.status.toUpperCase();
     }
   }
 

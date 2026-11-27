@@ -123,6 +123,81 @@ class BookingModel {
       ((paymentMethod ?? '').toLowerCase().contains('paystack') &&
           (paymentReference ?? '').isNotEmpty);
 
+  static const Set<String> _activeNormalizedStatuses = {
+    'confirmed',
+    'accepted',
+    'assigned',
+    'dispatched',
+    'onthewaytopickup',
+    'enroute',
+    'enroutepickup',
+    'arrivedpickup',
+    'arrivedatpickup',
+    'arrived',
+    'loading',
+    'pickedup',
+    'loaded',
+    'intransit',
+    'inprogress',
+    'started',
+    'arriveddropoff',
+    'unloading',
+  };
+
+  /// Canonical lowercase alphanumeric status token (strips spaces, underscores, hyphens).
+  String get normalizedStatus =>
+      status.toLowerCase().trim().replaceAll(RegExp(r'[\s_\-]+'), '');
+
+  /// True for synthetic cancellation history entries stored under drivers/{uid}/cancelled_trips.
+  bool get isCancelledRecord => id.startsWith('cx_');
+
+  bool get isCancelledStatus {
+    if (isCancelledRecord) return true;
+    final s = normalizedStatus;
+    return s.contains('cancel') ||
+        s == 'released' ||
+        s == 'rejected' ||
+        s == 'aborted' ||
+        s == 'void' ||
+        s == 'voided' ||
+        s == 'expired' ||
+        s == 'refunded' ||
+        s == 'failed';
+  }
+
+  bool get isCompletedStatus {
+    if (isCancelledStatus) return false;
+    final s = normalizedStatus;
+    return s == 'delivered' ||
+        s == 'completed' ||
+        s == 'finished' ||
+        s == 'done';
+  }
+
+  bool get isOpenMarketplaceStatus {
+    if (isCancelledStatus || isCompletedStatus) return false;
+    final s = normalizedStatus;
+    return s.isEmpty ||
+        s == 'pending' ||
+        s == 'available' ||
+        s == 'open' ||
+        s == 'unassigned';
+  }
+
+  /// Strictly true ONLY for genuinely ongoing, assigned dispatch trips.
+  /// Never matches cancelled, released, completed, open/pending, or `cx_` records.
+  bool get isActiveStatus {
+    if (isCancelledStatus || isCompletedStatus || isOpenMarketplaceStatus) {
+      return false;
+    }
+    return _activeNormalizedStatuses.contains(normalizedStatus);
+  }
+
+  bool get isEnded => isCompletedStatus || isCancelledStatus;
+
+  /// Chat is strictly active only while the booking is ongoing (not open/unassigned, completed, or cancelled).
+  bool get isChatActive => isActiveStatus && !isCancelledRecord;
+
   static BookingModel empty() => BookingModel(
         id: '',
         userId: '',
@@ -226,6 +301,8 @@ class BookingModel {
       DateTime parseDateTime(dynamic val) {
         if (val == null) return DateTime.now();
         if (val is Timestamp) return val.toDate();
+        if (val is int) return DateTime.fromMillisecondsSinceEpoch(val);
+        if (val is num) return DateTime.fromMillisecondsSinceEpoch(val.toInt());
         if (val is String) return DateTime.tryParse(val) ?? DateTime.now();
         return DateTime.now();
       }
@@ -233,6 +310,8 @@ class BookingModel {
       DateTime? parseNullableDateTime(dynamic val) {
         if (val == null) return null;
         if (val is Timestamp) return val.toDate();
+        if (val is int) return DateTime.fromMillisecondsSinceEpoch(val);
+        if (val is num) return DateTime.fromMillisecondsSinceEpoch(val.toInt());
         if (val is String) return DateTime.tryParse(val);
         return null;
       }
@@ -258,6 +337,10 @@ class BookingModel {
       }
 
       final id = docId ?? data['id']?.toString() ?? data['bookingId']?.toString() ?? '';
+      final rawStatus = data['status']?.toString().trim() ?? '';
+      final resolvedStatus = id.startsWith('cx_') && rawStatus.isEmpty
+          ? 'cancelled'
+          : (rawStatus.isNotEmpty ? rawStatus : 'pending');
 
       return BookingModel(
         id: id,
@@ -270,12 +353,14 @@ class BookingModel {
         senderPhone: data['senderPhone']?.toString() ?? '',
         receiverName: data['receiverName']?.toString() ?? '',
         receiverPhone: data['receiverPhone']?.toString() ?? '',
-        status: data['status']?.toString() ?? 'pending',
+        status: resolvedStatus,
         timestamp: parseDateTime(
+          data['cancelledAt'] ??
           data['completedAt'] ??
           data['deliveredAt'] ??
           data['timestamp'] ??
           data['createdAt'] ??
+          data['createdAtMs'] ??
           data['updatedAt']
         ),
         documents: parseDocuments(data['documents']),

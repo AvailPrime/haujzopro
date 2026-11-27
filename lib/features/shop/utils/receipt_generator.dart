@@ -21,8 +21,17 @@ class ReceiptGenerator {
   static pw.Font? _cachedFontBold;
   static pw.MemoryImage? _cachedLogoImage;
 
-  /// Generates a professional Freight Receipt PDF document for a given booking
+  /// Receipts are strictly eligible ONLY for completed/delivered trips — never cancelled or active trips.
+  static bool isReceiptEligible(BookingModel booking) {
+    return booking.isCompletedStatus && !booking.isCancelledStatus && !booking.isCancelledRecord;
+  }
+
+  /// Generates a professional Freight Receipt PDF document for a given completed booking
   static Future<Uint8List> generateReceiptPdf(BookingModel booking) async {
+    if (!isReceiptEligible(booking)) {
+      throw StateError('Official freight receipts are only available for completed and delivered trips.');
+    }
+
     final pdf = pw.Document();
 
     // Cache and load app logo for receipt header branding (instant 0ms on repeat)
@@ -452,6 +461,14 @@ class ReceiptGenerator {
 
   /// Trigger PDF preview / download / share dialog on device
   static Future<void> downloadOrShareReceipt(BuildContext context, BookingModel booking) async {
+    if (!isReceiptEligible(booking)) {
+      AvailLoaders.warningSnackBar(
+        title: 'Receipt Unavailable',
+        message: 'Official freight receipts cannot be generated or downloaded for cancelled or incomplete trips.',
+      );
+      return;
+    }
+
     try {
       if (Get.isDialogOpen ?? false) Get.back();
 

@@ -79,14 +79,21 @@ class DriverNotificationsController extends GetxController {
               if (prefs.tripPushNotifications.value) {
                 final latest = newUnread.first;
                 // Avoid redundant top alert banner for driver's own immediate actions (already signaled via toast)
+                // or when the driver is already viewing that exact trip's chat screen.
                 final isSelfAction = latest.title.contains('Trip Confirmed') ||
                     latest.title.contains('Freight Job Released') ||
                     latest.title.contains('Job Accepted');
-                if (!isSelfAction) {
+                final isCurrentlyInSameChat =
+                    (latest.type.toLowerCase() == 'chat' ||
+                        latest.type.toLowerCase() == 'message') &&
+                    latest.targetId != null &&
+                    latest.targetId == NotificationService.instance.activeChatBookingId;
+                if (!isSelfAction && !isCurrentlyInSameChat) {
                   NotificationService.instance.notifyDriverAlert(
                     title: latest.title,
                     message: latest.message,
                     type: latest.type,
+                    targetId: latest.targetId,
                     tag: latest.id,
                   );
                 }

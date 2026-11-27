@@ -221,7 +221,7 @@ class DriverModel {
         lastName: data['lastName'] ?? '',
         email: data['email'] ?? '',
         phoneNumber: data['phoneNumber'] ?? '',
-        profilePicture: data['profilePicture'] ?? '',
+        profilePicture: (data['profilePicture'] ?? data['ProfilePicture'] ?? '').toString(),
         vehicleType: data['vehicleType'] ?? 'truck',
         vehicleModel: data['vehicleModel'] ?? '',
         licensePlate: data['licensePlate'] ?? '',

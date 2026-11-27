@@ -13,14 +13,17 @@ class LocalizationController extends GetxController {
   final _storage = GetStorage();
   final _exchangeRateService = ExchangeRateService();
 
-  // Selected Currency & Symbol State
-  final RxString selectedCurrency = 'USD'.obs;
-  final RxString selectedCurrencySymbol = '\$'.obs;
-  final RxDouble currentExchangeRate = 1.0.obs;
+  // Selected Currency & Symbol State (Defaults to Ghanaian Cedi - GHS)
+  final RxString selectedCurrency = 'GHS'.obs;
+  final RxString selectedCurrencySymbol = 'GH¢'.obs;
+  final RxDouble currentExchangeRate = 15.5.obs;
   final RxBool isLoadingRates = false.obs;
 
   // Comprehensive Global & African Supported Currency List (~160+ ISO currencies covering 200+ countries)
   final List<Map<String, String>> supportedCurrencies = const [
+    // --- Default Currency ---
+    {'name': 'GHS', 'symbol': 'GH¢', 'label': 'Ghanaian Cedi (GHS)'},
+
     // --- Major Global Base Currencies ---
     {'name': 'USD', 'symbol': '\$', 'label': 'United States Dollar (USD)'},
     {'name': 'EUR', 'symbol': '€', 'label': 'Eurozone Euro (EUR)'},
@@ -33,7 +36,6 @@ class LocalizationController extends GetxController {
     {'name': 'CHF', 'symbol': 'CHF', 'label': 'Swiss Franc (CHF)'},
 
     // --- West Africa ---
-    {'name': 'GHS', 'symbol': 'GH¢', 'label': 'Ghanaian Cedi (GHS)'},
     {'name': 'NGN', 'symbol': '₦', 'label': 'Nigerian Naira (NGN)'},
     {'name': 'XOF', 'symbol': 'CFA', 'label': 'West African CFA Franc (XOF - Benin, Ivory Coast, Senegal, Mali, etc.)'},
     {'name': 'SLL', 'symbol': 'Le', 'label': 'Sierra Leonean Leone (SLL)'},
@@ -179,8 +181,8 @@ class LocalizationController extends GetxController {
   }
 
   void _loadStoredCurrency() {
-    selectedCurrency.value = _storage.read<String>('selectedCurrency') ?? 'USD';
-    final rawSymbol = _storage.read<String>('selectedCurrencySymbol') ?? '\$';
+    selectedCurrency.value = _storage.read<String>('selectedCurrency') ?? 'GHS';
+    final rawSymbol = _storage.read<String>('selectedCurrencySymbol') ?? 'GH¢';
     final cleanSymbol = sanitizeSymbol(rawSymbol, selectedCurrency.value);
     selectedCurrencySymbol.value = cleanSymbol;
     if (cleanSymbol != rawSymbol) {

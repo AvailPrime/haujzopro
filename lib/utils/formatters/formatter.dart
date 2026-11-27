@@ -14,7 +14,7 @@ class AvailFormatter {
     try {
       return LocalizationController.instance.getFormattedPrice(usdAmount);
     } catch (_) {}
-    return '\$${usdAmount.toStringAsFixed(2)}';
+    return 'GH¢ ${(usdAmount * 15.5).toStringAsFixed(2)}';
   }
 
   /// Formats base USD amount returning only the converted numerical string (2 decimal places)
@@ -22,10 +22,10 @@ class AvailFormatter {
     try {
       return LocalizationController.instance.getConvertedPrice(usdAmount).toStringAsFixed(2);
     } catch (_) {}
-    return usdAmount.toStringAsFixed(2);
+    return (usdAmount * 15.5).toStringAsFixed(2);
   }
 
-  /// Gets the currently active currency symbol (e.g. $, GH¢, ₦)
+  /// Gets the currently active currency symbol (e.g. GH¢, $, ₦)
   static String get currencySymbol {
     try {
       final loc = LocalizationController.instance;
@@ -34,15 +34,15 @@ class AvailFormatter {
         loc.selectedCurrency.value,
       );
     } catch (_) {}
-    return '\$';
+    return 'GH¢';
   }
 
-  /// Gets the currently active currency code (e.g. USD, GHS, NGN)
+  /// Gets the currently active currency code (e.g. GHS, USD, NGN)
   static String get currencyCode {
     try {
       return LocalizationController.instance.selectedCurrency.value;
     } catch (_) {}
-    return 'USD';
+    return 'GHS';
   }
 
   static String formatPhoneNumber(String phoneNumber) {

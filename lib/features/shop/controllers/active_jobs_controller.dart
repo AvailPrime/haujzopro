@@ -85,6 +85,11 @@ class ActiveJobsController extends GetxController {
   GoogleMapController? detailMapController;
   final Map<String, List<LatLng>> _routeCache = {};
 
+  // Canonical raw sources merged strictly by _rebuildCategorizedBookings()
+  List<BookingModel> _driverBookingsRaw = [];
+  List<BookingModel> _cancelledHistoryRaw = [];
+  String? _subscribedScopeKey;
+
   static const String _activeJobsCacheKey = 'cached_active_jobs_v1';
   final GetStorage _storage = GetStorage();
 
@@ -101,11 +106,7 @@ class ActiveJobsController extends GetxController {
 
     // Listen to Firebase Auth state changes for instant cold-start active task loading
     _authSubscription = FirebaseAuth.instance.authStateChanges().listen((user) {
-      if (user != null && user.uid.isNotEmpty) {
-        _subscribeToActiveJobs(user.uid);
-      } else {
-        fetchActiveJobs();
-      }
+      fetchActiveJobs();
     });
 
     fetchActiveJobs();
@@ -119,16 +120,24 @@ class ActiveJobsController extends GetxController {
         final cachedBookings = cachedData
             .map((item) => BookingModel.fromMap(Map<String, dynamic>.from(item as Map)))
             .where((b) {
-              final status = b.status.toLowerCase().trim();
-              final isNotDone = status != 'delivered' && status != 'cancelled';
-              final belongsToCurrentDriver = currentDriverId == null || currentDriverId.isEmpty || b.driverId == currentDriverId;
-              return isNotDone && belongsToCurrentDriver;
+              if (!b.isActiveStatus) return false;
+              final belongsToCurrentDriver =
+                  currentDriverId == null ||
+                  currentDriverId.isEmpty ||
+                  b.driverId == currentDriverId ||
+                  b.assignedDriverId == currentDriverId ||
+                  b.companyId == currentDriverId;
+              return belongsToCurrentDriver;
             })
             .toList();
 
         if (cachedBookings.isNotEmpty) {
-          activeBookings.value = cachedBookings;
+          _driverBookingsRaw = List<BookingModel>.from(cachedBookings);
+          _rebuildCategorizedBookings(persistCache: false);
           isLoading.value = false;
+        } else {
+          // Purge any stale non-active entries from cache
+          _storage.remove(_activeJobsCacheKey);
         }
       }
     } catch (e) {
@@ -140,7 +149,12 @@ class ActiveJobsController extends GetxController {
 
   void _saveCachedActiveJobs(List<BookingModel> bookings) {
     try {
-      final jsonList = bookings.map((b) => b.toJson()).toList();
+      final strictlyActive = bookings.where((b) => b.isActiveStatus).toList();
+      if (strictlyActive.isEmpty) {
+        _storage.remove(_activeJobsCacheKey);
+        return;
+      }
+      final jsonList = strictlyActive.map((b) => b.toJson()).toList();
       _storage.write(_activeJobsCacheKey, jsonList);
     } catch (e) {
       if (kDebugMode) {
@@ -149,12 +163,95 @@ class ActiveJobsController extends GetxController {
     }
   }
 
+  /// Operational priority so the most urgent in-progress trip stays at the top of Active.
+  int _activeStagePriority(BookingModel b) {
+    final s = b.normalizedStatus;
+    if (s == 'intransit' || s == 'pickedup' || s == 'loaded' || s == 'inprogress' || s == 'started' || s == 'arriveddropoff' || s == 'unloading') {
+      return 0;
+    }
+    if (s == 'onthewaytopickup' || s == 'enroute' || s == 'enroutepickup' || s == 'arrivedpickup' || s == 'arrivedatpickup' || s == 'arrived' || s == 'loading') {
+      return 1;
+    }
+    return 2; // confirmed / accepted / assigned / dispatched
+  }
+
+  /// Single deterministic source of truth that partitions all bookings into
+  /// strictly mutually-exclusive Active, Completed, and Cancelled buckets.
+  void _rebuildCategorizedBookings({bool persistCache = true}) {
+    final Map<String, BookingModel> completedById = {};
+    final Map<String, BookingModel> cancelledById = {};
+    final Map<String, BookingModel> activeById = {};
+
+    // 1. Collect all historical cancelled/released records from drivers/{uid}/cancelled_trips
+    for (final b in _cancelledHistoryRaw) {
+      if (b.id.isEmpty) continue;
+      if (!b.isCancelledStatus) {
+        b.status = 'cancelled';
+      }
+      cancelledById[b.id] = b;
+    }
+
+    // 2. Partition live bookings from the top-level `bookings` collection strictly
+    for (final b in _driverBookingsRaw) {
+      if (b.id.isEmpty) continue;
+
+      if (b.isCancelledStatus) {
+        // Catches shipper-cancelled & admin-cancelled bookings too (never leaks into Active)
+        cancelledById[b.id] = b;
+      } else if (b.isCompletedStatus) {
+        completedById[b.id] = b;
+      } else if (b.isActiveStatus) {
+        activeById[b.id] = b;
+      }
+      // Open/pending/unassigned or unrecognized statuses are intentionally excluded from Active.
+    }
+
+    // 3. Hard mutual-exclusion invariant: no direct document ID in Completed or Cancelled
+    //    can ever appear inside Active.
+    for (final id in completedById.keys) {
+      activeById.remove(id);
+    }
+    for (final entry in cancelledById.entries) {
+      if (!entry.value.isCancelledRecord) {
+        activeById.remove(entry.key);
+      }
+    }
+
+    final nextActive = activeById.values.toList()
+      ..sort((a, b) {
+        final stageCmp = _activeStagePriority(a).compareTo(_activeStagePriority(b));
+        if (stageCmp != 0) return stageCmp;
+        return b.timestamp.compareTo(a.timestamp);
+      });
+
+    final nextCompleted = completedById.values.toList()
+      ..sort((a, b) => b.timestamp.compareTo(a.timestamp));
+
+    final nextCancelled = cancelledById.values.toList()
+      ..sort((a, b) => b.timestamp.compareTo(a.timestamp));
+
+    allBookings.value = List<BookingModel>.from(_driverBookingsRaw);
+    activeBookings.value = nextActive;
+    completedBookings.value = nextCompleted;
+    cancelledBookings.value = nextCancelled;
+
+    if (persistCache) {
+      _saveCachedActiveJobs(nextActive);
+    }
+  }
+
+  /// Ensures real-time listeners are active without tearing down existing subscriptions on rebuilds.
+  void ensureSubscribed() {
+    fetchActiveJobs(forceRefresh: false);
+  }
+
   @override
   void onClose() {
     _activeSubscription?.cancel();
     _cancelledSubscription?.cancel();
     _positionSubscription?.cancel();
     _authSubscription?.cancel();
+    _subscribedScopeKey = null;
     try {
       flutterTts.stop();
     } catch (_) {}
@@ -2114,32 +2211,40 @@ class ActiveJobsController extends GetxController {
   }
 
   /// Automatically fetch active tasks with retry logic for fresh cold app launches
-  void fetchActiveJobs() {
-    if (activeBookings.isEmpty) {
-      isLoading.value = true;
-    }
-
-    // Safety timeout to guarantee the loader never hangs indefinitely
-    Future.delayed(const Duration(seconds: 3), () {
-      if (isLoading.value && activeBookings.isEmpty) {
-        isLoading.value = false;
-      }
-    });
-
+  void fetchActiveJobs({bool forceRefresh = false}) {
     final storage = GetStorage();
     final isCompanyDriver = storage.read('is_company_driver') == true;
     final companyDriverId = (storage.read('company_driver_id') ?? '').toString();
 
     if (isCompanyDriver && companyDriverId.isNotEmpty) {
-      _subscribeToCompanyDriverActiveJobs(companyDriverId);
+      final scopeKey = 'company:$companyDriverId';
+      if (!forceRefresh && _subscribedScopeKey == scopeKey && _activeSubscription != null) {
+        return;
+      }
+      _subscribeToCompanyDriverActiveJobs(companyDriverId, scopeKey);
       return;
     }
 
     final driverId = AuthenticationRepository.instance.authUser?.uid ?? FirebaseAuth.instance.currentUser?.uid;
 
     if (driverId != null && driverId.isNotEmpty) {
-      _subscribeToActiveJobs(driverId);
+      final scopeKey = 'driver:$driverId';
+      if (!forceRefresh && _subscribedScopeKey == scopeKey && _activeSubscription != null) {
+        return;
+      }
+      _subscribeToActiveJobs(driverId, scopeKey);
     } else {
+      if (activeBookings.isEmpty && completedBookings.isEmpty && cancelledBookings.isEmpty) {
+        isLoading.value = true;
+      }
+
+      // Safety timeout to guarantee the loader never hangs indefinitely
+      Future.delayed(const Duration(seconds: 3), () {
+        if (isLoading.value && activeBookings.isEmpty) {
+          isLoading.value = false;
+        }
+      });
+
       // Retry subscription every 800ms for up to 3 seconds until auth resolves on cold launch
       int attempts = 0;
       Timer.periodic(const Duration(milliseconds: 800), (timer) {
@@ -2147,7 +2252,7 @@ class ActiveJobsController extends GetxController {
         final retryId = AuthenticationRepository.instance.authUser?.uid ?? FirebaseAuth.instance.currentUser?.uid;
         if (retryId != null && retryId.isNotEmpty) {
           timer.cancel();
-          _subscribeToActiveJobs(retryId);
+          fetchActiveJobs(forceRefresh: forceRefresh);
         } else if (attempts >= 4) {
           timer.cancel();
           if (activeBookings.isEmpty) {
@@ -2158,10 +2263,11 @@ class ActiveJobsController extends GetxController {
     }
   }
 
-  void _subscribeToCompanyDriverActiveJobs(String companyDriverId) {
-    if (activeBookings.isEmpty) {
+  void _subscribeToCompanyDriverActiveJobs(String companyDriverId, String scopeKey) {
+    if (activeBookings.isEmpty && completedBookings.isEmpty && cancelledBookings.isEmpty) {
       isLoading.value = true;
     }
+    _subscribedScopeKey = scopeKey;
     _activeSubscription?.cancel();
     _cancelledSubscription?.cancel();
 
@@ -2178,7 +2284,7 @@ class ActiveJobsController extends GetxController {
         final companyDriverPhone = (storage.read('company_driver_phone') ?? '').toString();
         final currentBookingId = (storage.read('company_driver_current_booking_id') ?? '').toString();
 
-        final all = snapshot.docs
+        _driverBookingsRaw = snapshot.docs
             .map((doc) {
               try {
                 return BookingModel.fromSnapshot(doc);
@@ -2199,21 +2305,8 @@ class ActiveJobsController extends GetxController {
             })
             .toList();
 
-        allBookings.value = all;
-
-        activeBookings.value = all.where((b) {
-          final status = b.status.toLowerCase().trim();
-          final isPending = status == 'pending' || status == 'available' || status == 'open' || status == 'unassigned';
-          return !isPending && status != 'delivered' && status != 'completed' && status != 'cancelled';
-        }).toList();
-
-        completedBookings.value = all.where((b) {
-          final status = b.status.toLowerCase().trim();
-          return status == 'delivered' || status == 'completed';
-        }).toList();
-
+        _rebuildCategorizedBookings();
         isLoading.value = false;
-        _saveCachedActiveJobs(activeBookings);
       },
       onError: (error) {
         if (kDebugMode) {
@@ -2227,14 +2320,16 @@ class ActiveJobsController extends GetxController {
 
     // Stream cancelled/released trips from driver's private subcollection
     _cancelledSubscription = bookingRepo.getDriverCancelledBookingsStream().listen((cancelledList) {
-      cancelledBookings.value = cancelledList;
+      _cancelledHistoryRaw = cancelledList;
+      _rebuildCategorizedBookings(persistCache: false);
     });
   }
 
-  void _subscribeToActiveJobs(String driverId) {
-    if (activeBookings.isEmpty) {
+  void _subscribeToActiveJobs(String driverId, String scopeKey) {
+    if (activeBookings.isEmpty && completedBookings.isEmpty && cancelledBookings.isEmpty) {
       isLoading.value = true;
     }
+    _subscribedScopeKey = scopeKey;
     _activeSubscription?.cancel();
     _cancelledSubscription?.cancel();
 
@@ -2246,21 +2341,19 @@ class ActiveJobsController extends GetxController {
         .snapshots()
         .listen(
       (snapshot) {
-        final all = snapshot.docs.map((doc) => BookingModel.fromSnapshot(doc)).toList();
-        allBookings.value = all;
+        _driverBookingsRaw = snapshot.docs
+            .map((doc) {
+              try {
+                return BookingModel.fromSnapshot(doc);
+              } catch (_) {
+                return null;
+              }
+            })
+            .whereType<BookingModel>()
+            .toList();
 
-        activeBookings.value = all.where((b) {
-          final status = b.status.toLowerCase().trim();
-          return status != 'delivered' && status != 'completed' && status != 'cancelled';
-        }).toList();
-
-        completedBookings.value = all.where((b) {
-          final status = b.status.toLowerCase().trim();
-          return status == 'delivered' || status == 'completed';
-        }).toList();
-
+        _rebuildCategorizedBookings();
         isLoading.value = false;
-        _saveCachedActiveJobs(activeBookings);
       },
       onError: (error) {
         if (kDebugMode) {
@@ -2274,7 +2367,8 @@ class ActiveJobsController extends GetxController {
 
     // Stream cancelled/released trips from driver's private subcollection
     _cancelledSubscription = bookingRepo.getDriverCancelledBookingsStream().listen((cancelledList) {
-      cancelledBookings.value = cancelledList;
+      _cancelledHistoryRaw = cancelledList;
+      _rebuildCategorizedBookings(persistCache: false);
     });
   }
 
@@ -2534,9 +2628,11 @@ class ActiveJobsController extends GetxController {
 
     // 3. Instant optimistic UI update
     booking.status = nextStatus;
-    final index = activeBookings.indexWhere((b) => b.id == booking.id);
-    if (index != -1) {
-      activeBookings[index].status = nextStatus;
+    final rawIndex = _driverBookingsRaw.indexWhere((b) => b.id == booking.id);
+    if (rawIndex != -1) {
+      _driverBookingsRaw[rawIndex].status = nextStatus;
+    } else {
+      _driverBookingsRaw.insert(0, booking);
     }
 
     if (nextStatus == 'delivered') {
@@ -2546,9 +2642,6 @@ class ActiveJobsController extends GetxController {
           flutterTts.stop();
         } catch (_) {}
       }
-      activeBookings.removeWhere((b) => b.id == booking.id || b.bookingId == booking.bookingId);
-      completedBookings.removeWhere((b) => b.id == booking.id || b.bookingId == booking.bookingId);
-      completedBookings.insert(0, booking);
 
       // Instantly sync with DriverDashboardController
       if (Get.isRegistered<DriverDashboardController>()) {
@@ -2561,9 +2654,7 @@ class ActiveJobsController extends GetxController {
       }
     }
 
-    activeBookings.refresh();
-    completedBookings.refresh();
-    _saveCachedActiveJobs(activeBookings);
+    _rebuildCategorizedBookings();
 
     try {
       final bookingRepo = Get.find<BookingRepository>();
@@ -2628,7 +2719,10 @@ class ActiveJobsController extends GetxController {
 
       // Refresh available bookings stream on driver dashboard map immediately
       if (Get.isRegistered<DriverDashboardController>()) {
-        Get.find<DriverDashboardController>().updateMarkersWithBookings();
+        final dashCtrl = Get.find<DriverDashboardController>();
+        dashCtrl.activeTasks.removeWhere((b) => b.id == booking.id);
+        dashCtrl.activeTasks.refresh();
+        dashCtrl.updateMarkersWithBookings();
       }
 
       // Stop voice navigation if active
@@ -2639,10 +2733,9 @@ class ActiveJobsController extends GetxController {
         } catch (_) {}
       }
 
-      // Remove from local list & refresh Obx reactive listeners immediately
-      activeBookings.removeWhere((b) => b.id == booking.id);
-      activeBookings.refresh();
-      _saveCachedActiveJobs(activeBookings);
+      // Remove from raw & active lists immediately so it never lingers in Active
+      _driverBookingsRaw.removeWhere((b) => b.id == booking.id);
+      _rebuildCategorizedBookings();
 
       AvailLoaders.hideLoading();
 
@@ -3176,8 +3269,8 @@ class ActiveJobsController extends GetxController {
             Text(phone.isNotEmpty ? phone : 'No phone provided', style: const TextStyle(color: Colors.grey, fontSize: 12)),
             const SizedBox(height: 16),
 
-            // 1. In-App Chat (Shipper Only)
-            if (isShipper)
+            // 1. In-App Chat (Shipper Only — active bookings only)
+            if (isShipper && booking.isChatActive)
               ListTile(
                 leading: CircleAvatar(
                   backgroundColor: isDark ? AvailColors.primary.withValues(alpha: 0.2) : const Color(0xFFFEF3C7),

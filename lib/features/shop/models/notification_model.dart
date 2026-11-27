@@ -55,6 +55,12 @@ class NotificationModel {
 
     final id = docId ?? data['id']?.toString() ?? '';
 
+    final rawTarget = data['targetId'] ??
+        data['bookingId'] ??
+        data['tripId'] ??
+        data['chatId'];
+    final targetId = rawTarget?.toString().trim();
+
     return NotificationModel(
       id: id,
       title: data['title']?.toString() ?? 'Notification',
@@ -62,7 +68,7 @@ class NotificationModel {
       type: data['type']?.toString().toLowerCase() ?? 'system',
       timestamp: parseTime(data['timestamp'] ?? data['createdAt'] ?? data['date']),
       isRead: data['isRead'] == true || data['read'] == true,
-      targetId: data['targetId']?.toString() ?? data['bookingId']?.toString(),
+      targetId: (targetId != null && targetId.isNotEmpty) ? targetId : null,
     );
   }
 }

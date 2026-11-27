@@ -338,12 +338,16 @@ class DriverPaymentMethodsScreen extends StatelessWidget {
                                 children: [
                                   Row(
                                     children: [
-                                      Text(
-                                        displayName,
-                                        style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: titleColor),
+                                      Flexible(
+                                        child: Text(
+                                          displayName,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: titleColor),
+                                        ),
                                       ),
                                       if (isSelected) ...[
-                                        const SizedBox(width: 8),
+                                        const SizedBox(width: 6),
                                         Container(
                                           padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                                           decoration: BoxDecoration(
@@ -391,6 +395,9 @@ class DriverPaymentMethodsScreen extends StatelessWidget {
                               mainAxisSize: MainAxisSize.min,
                               children: [
                                 IconButton(
+                                  visualDensity: VisualDensity.compact,
+                                  padding: EdgeInsets.zero,
+                                  constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
                                   icon: const Icon(Iconsax.edit_2, size: 18, color: Colors.blueAccent),
                                   tooltip: 'Edit Wallet',
                                   onPressed: () async {
@@ -399,6 +406,9 @@ class DriverPaymentMethodsScreen extends StatelessWidget {
                                   },
                                 ),
                                 IconButton(
+                                  visualDensity: VisualDensity.compact,
+                                  padding: EdgeInsets.zero,
+                                  constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
                                   icon: const Icon(Iconsax.trash, size: 18, color: Colors.redAccent),
                                   tooltip: 'Remove',
                                   onPressed: () => controller.deletePayment(p.id),

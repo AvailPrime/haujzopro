@@ -867,6 +867,9 @@ class DriverEarningsScreen extends StatelessWidget {
     );
 
     final ghsAmount = controller.getNormalizedGHSAmount(owedAmount);
+    final payAmountLabel = AvailFormatter.currencyCode == 'GHS'
+        ? 'GH¢ ${ghsAmount.toStringAsFixed(2)}'
+        : '${AvailFormatter.formatCurrency(owedAmount)} (GH¢ ${ghsAmount.toStringAsFixed(2)})';
 
     String getNetworkImage(String network) {
       final n = network.toLowerCase();
@@ -939,7 +942,7 @@ class DriverEarningsScreen extends StatelessWidget {
                               ],
                             ),
                             Text(
-                              'Pay ${AvailFormatter.formatCurrency(owedAmount)} (GH¢ ${ghsAmount.toStringAsFixed(2)}) via Paystack',
+                              'Pay $payAmountLabel via Paystack',
                               style: TextStyle(fontSize: 11, color: isDark ? Colors.grey.shade400 : Colors.grey[600]),
                             ),
                           ],
@@ -1201,7 +1204,7 @@ class DriverEarningsScreen extends StatelessWidget {
                       },
                       icon: const Icon(Iconsax.tick_circle, size: 18, color: Colors.black),
                       label: Text(
-                        'Pay ${AvailFormatter.formatCurrency(owedAmount)} (GH¢ ${ghsAmount.toStringAsFixed(2)})',
+                        'Pay $payAmountLabel',
                         style: const TextStyle(color: Colors.black, fontWeight: FontWeight.bold, fontSize: 14),
                       ),
                       style: ElevatedButton.styleFrom(

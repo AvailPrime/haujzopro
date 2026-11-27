@@ -2032,6 +2032,7 @@ class DriverDashboardController extends GetxController {
                   title: 'Priority Long-Haul Load',
                   message: '${top.cargoType} (${top.distance.toStringAsFixed(0)} km) available now.',
                   type: 'job',
+                  targetId: top.id,
                   tag: 'load-${top.id}',
                 );
               }
@@ -2045,6 +2046,7 @@ class DriverDashboardController extends GetxController {
                   title: 'New Freight Load Available',
                   message: '${top.cargoType} (${top.distance.toStringAsFixed(0)} km) ready for pickup.',
                   type: 'job',
+                  targetId: top.id,
                   tag: 'load-${top.id}',
                   showInAppBanner: false,
                 );

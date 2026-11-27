@@ -17,7 +17,9 @@ import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:record/record.dart';
 import 'package:url_launcher/url_launcher.dart';
+import '../../../../data/repositories/bookings/booking_repository.dart';
 import '../../../../data/services/driver_preferences_service.dart';
+import '../../../../data/services/notification_service.dart';
 import '../../../../utils/constants/colors.dart';
 import '../../controllers/active_jobs_controller.dart';
 import '../../controllers/driver/driver_dashboard_controller.dart';
@@ -46,7 +48,9 @@ class UnreadChatBadge extends StatelessWidget {
             ? '${activeDriverId}_session'
             : 'default_session');
 
-    if (booking.id.isEmpty) return const SizedBox.shrink();
+    if (booking.id.isEmpty || booking.isCancelledRecord || !booking.isChatActive) {
+      return const SizedBox.shrink();
+    }
 
     return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
       stream: FirebaseFirestore.instance
@@ -529,6 +533,7 @@ class _TripChatScreenState extends State<TripChatScreen>
   @override
   void initState() {
     super.initState();
+    NotificationService.instance.activeChatBookingId = widget.booking.id;
     _bookingStream = FirebaseFirestore.instance
         .collection('bookings')
         .doc(widget.booking.id)
@@ -547,6 +552,9 @@ class _TripChatScreenState extends State<TripChatScreen>
 
   @override
   void dispose() {
+    if (NotificationService.instance.activeChatBookingId == widget.booking.id) {
+      NotificationService.instance.activeChatBookingId = null;
+    }
     _setTypingStatus(false);
     _typingDebounce?.cancel();
     _updateDriverPresence(false);
@@ -1803,9 +1811,17 @@ class _TripChatScreenState extends State<TripChatScreen>
                     : 'default_session'));
 
         final status = booking.status.toLowerCase().trim();
-        final isCompleted = status == 'delivered' || status == 'completed';
-        final isCancelled = status == 'cancelled';
-        final isChatLocked = isCompleted || isCancelled;
+        final isCompleted = booking.isCompletedStatus;
+        final isCancelled = booking.isCancelledStatus;
+        final bookingRepo = Get.isRegistered<BookingRepository>()
+            ? Get.find<BookingRepository>()
+            : Get.put(BookingRepository());
+        final isNotAssignedDriver = booking.isOpenMarketplaceStatus ||
+            (bookingSnapshot.hasData &&
+                bookingSnapshot.data?.data() != null &&
+                !bookingRepo.isCurrentDriverAssignedToBooking(booking)) ||
+            bookingSnapshot.hasError;
+        final isChatLocked = isCompleted || isCancelled || isNotAssignedDriver;
 
         if (_currentStreamSessionId != activeChatSessionId) {
           _currentStreamSessionId = activeChatSessionId;
@@ -2336,7 +2352,7 @@ class _TripChatScreenState extends State<TripChatScreen>
 
               // 6. Voice Recording Bar OR Standard Input Bar OR Locked Channel Banner
               if (isChatLocked)
-                _buildLockedBanner(status, false, isDark)
+                _buildLockedBanner(status, isNotAssignedDriver, isDark)
               else if (isRecording)
                 _buildRecordingControllerBar(
                     activeChatSessionId, isChatLocked, isDark)
@@ -2366,6 +2382,12 @@ class _TripChatScreenState extends State<TripChatScreen>
         statusClean.contains('complete')) {
       statusColor = const Color(0xFF16A34A);
       statusText = 'DELIVERED';
+    } else if (statusClean.contains('cancel')) {
+      statusColor = const Color(0xFFEF4444);
+      statusText = 'CANCELLED';
+    } else if (booking.isOpenMarketplaceStatus) {
+      statusColor = const Color(0xFFF59E0B);
+      statusText = 'UNASSIGNED';
     }
 
     return Container(
@@ -3250,17 +3272,19 @@ class _TripChatScreenState extends State<TripChatScreen>
 
   Widget _buildLockedBanner(
       String status, bool isNotAssignedDriver, bool isDark) {
+    final cleanStatus = status.toLowerCase().trim();
     String lockMessage =
-        'Trip delivered & completed. Communication channel is archived.';
+        'Trip delivered & completed. Communication channel is closed.';
     IconData lockIcon = Iconsax.lock;
     Color lockColor = const Color(0xFF10B981);
 
-    if (status == 'cancelled') {
+    if (cleanStatus == 'cancelled' || cleanStatus == 'canceled') {
       lockMessage = 'Trip was cancelled. Communication channel is closed.';
       lockIcon = Iconsax.close_circle;
       lockColor = Colors.red;
     } else if (isNotAssignedDriver) {
-      lockMessage = 'You are no longer assigned to this trip.';
+      lockMessage =
+          'You are no longer assigned to this trip. Communication channel is closed.';
       lockIcon = Iconsax.user_remove;
       lockColor = Colors.orange;
     }

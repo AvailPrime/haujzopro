@@ -194,8 +194,8 @@ service cloud.firestore {
 
     function isAdminAccountData(data) {
       return data.get('isSuperAdmin', false) == true ||
-        data.get('adminType', '') != '' ||
-        'adminPermissions' in data ||
+        (data.get('adminType', null) is string && data.get('adminType', '') != '') ||
+        ('adminPermissions' in data && data.adminPermissions != null) ||
         data.get('role', '') in adminRoleList();
     }
 
@@ -420,7 +420,12 @@ service cloud.firestore {
         (
           !('profilePicture' in data) || data.profilePicture == null ||
           data.profilePicture == '' ||
-          (isValidUrl(data.profilePicture) && data.profilePicture.size() <= 1000)
+          (isValidUrl(data.profilePicture) && data.profilePicture.size() <= 2048)
+        ) &&
+        (
+          !('ProfilePicture' in data) || data.ProfilePicture == null ||
+          data.ProfilePicture == '' ||
+          (isValidUrl(data.ProfilePicture) && data.ProfilePicture.size() <= 2048)
         ) &&
         isOptionalString(data, 'vehicleType', 0, 80) &&
         isOptionalString(data, 'truckType', 0, 80) &&
@@ -509,124 +514,166 @@ service cloud.firestore {
         !('diditDecision' in data);
     }
 
+    // Fast-path (~70 expressions) for safe, non-privileged self-updates
+    // (profile photo, FCM/device token, live location, notification prefs, timestamps).
+    // Strictly cannot touch role, status, verification, admin approval, commission, deletion, or id.
+    function isValidSafeProfileSelfUpdate() {
+      let next = request.resource.data;
+      let changed = next.diff(resource.data).affectedKeys();
+      return changed.hasOnly([
+          'profilePicture', 'ProfilePicture',
+          'fcmToken', 'deviceToken',
+          'currentLocation', 'heading', 'bearing',
+          'isOnline', 'lastSeen', 'lastUpdated', 'updatedAt',
+          'notificationPreferences'
+        ]) &&
+        (!('profilePicture' in changed) || next.profilePicture == null || next.profilePicture == '' || (isValidUrl(next.profilePicture) && next.profilePicture.size() <= 2048)) &&
+        (!('ProfilePicture' in changed) || next.ProfilePicture == null || next.ProfilePicture == '' || (isValidUrl(next.ProfilePicture) && next.ProfilePicture.size() <= 2048)) &&
+        (!('fcmToken' in changed) || isOptionalString(next, 'fcmToken', 0, 500)) &&
+        (!('deviceToken' in changed) || isOptionalString(next, 'deviceToken', 0, 500)) &&
+        (!('currentLocation' in changed) || next.currentLocation == null || next.currentLocation is latlng) &&
+        (!('heading' in changed) || isOptionalNum(next, 'heading', -360, 360)) &&
+        (!('bearing' in changed) || isOptionalNum(next, 'bearing', -360, 360)) &&
+        (!('isOnline' in changed) || isOptionalBool(next, 'isOnline')) &&
+        (!('notificationPreferences' in changed) || isValidNotificationPreferences(next.notificationPreferences)) &&
+        (!('lastSeen' in changed) || isOptionalTimestamp(next, 'lastSeen')) &&
+        (!('lastUpdated' in changed) || isOptionalTimestamp(next, 'lastUpdated')) &&
+        (!('updatedAt' in changed) || isOptionalTimestamp(next, 'updatedAt'));
+    }
+
     function isValidDriverChangedFields(docId) {
       let next = request.resource.data;
       let changed = next.diff(resource.data).affectedKeys();
       return changed.hasOnly(allowedDriverKeys()) &&
-        (!changed.hasAny(['id']) || next.id == docId) &&
-        (!changed.hasAny(['firstName']) || isOptionalString(next, 'firstName', 0, 80)) &&
-        (!changed.hasAny(['lastName']) || isOptionalString(next, 'lastName', 0, 80)) &&
-        (!changed.hasAny(['email']) || next.email == null || next.email == '' || isValidEmail(next.email)) &&
-        (!changed.hasAny(['phoneNumber']) || isOptionalString(next, 'phoneNumber', 0, 30)) &&
-        (!changed.hasAny(['role']) || next.role in ['driver', 'business_driver']) &&
-        (!changed.hasAny(['accountType']) || next.accountType in ['individual', 'business']) &&
-        (!changed.hasAny(['status']) || next.status in ['online', 'offline', 'busy', 'pending', 'suspended']) &&
-        (!changed.hasAny(['profilePicture']) || next.profilePicture == null || next.profilePicture == '' || (isValidUrl(next.profilePicture) && next.profilePicture.size() <= 1000)) &&
-        (!changed.hasAny(['vehicleType']) || isOptionalString(next, 'vehicleType', 0, 80)) &&
-        (!changed.hasAny(['truckType']) || isOptionalString(next, 'truckType', 0, 80)) &&
-        (!changed.hasAny(['vehicleModel']) || isOptionalString(next, 'vehicleModel', 0, 120)) &&
-        (!changed.hasAny(['licensePlate']) || isOptionalString(next, 'licensePlate', 0, 40)) &&
-        (!changed.hasAny(['licenseNumber']) || isOptionalString(next, 'licenseNumber', 0, 60)) &&
-        (!changed.hasAny(['currentLocation']) || next.currentLocation == null || next.currentLocation is latlng) &&
-        (!changed.hasAny(['heading']) || isOptionalNum(next, 'heading', -360, 360)) &&
-        (!changed.hasAny(['bearing']) || isOptionalNum(next, 'bearing', -360, 360)) &&
-        (!changed.hasAny(['companyName']) || isOptionalString(next, 'companyName', 0, 150)) &&
-        (!changed.hasAny(['registrationNumber']) || isOptionalString(next, 'registrationNumber', 0, 80)) &&
-        (!changed.hasAny(['businessRegistrationNumber']) || isOptionalString(next, 'businessRegistrationNumber', 0, 80)) &&
-        (!changed.hasAny(['taxNumber']) || isOptionalString(next, 'taxNumber', 0, 80)) &&
-        (!changed.hasAny(['businessAddress']) || isOptionalString(next, 'businessAddress', 0, 300)) &&
-        (!changed.hasAny(['emergencyContact']) || isOptionalString(next, 'emergencyContact', 0, 60)) &&
-        (!changed.hasAny(['idDocumentType']) || isOptionalString(next, 'idDocumentType', 0, 50)) &&
-        (!changed.hasAny(['idDocumentName']) || isOptionalString(next, 'idDocumentName', 0, 120)) &&
-        (!changed.hasAny(['idDocumentNumber']) || isOptionalString(next, 'idDocumentNumber', 0, 60)) &&
-        (!changed.hasAny(['idDocumentExpiry']) || isOptionalString(next, 'idDocumentExpiry', 0, 30)) &&
-        (!changed.hasAny(['licenseName']) || isOptionalString(next, 'licenseName', 0, 120)) &&
-        (!changed.hasAny(['licenseClass']) || isOptionalString(next, 'licenseClass', 0, 100)) &&
-        (!changed.hasAny(['licenseExpiry']) || isOptionalString(next, 'licenseExpiry', 0, 30)) &&
-        (!changed.hasAny(['kycFormSubmitted']) || isOptionalBool(next, 'kycFormSubmitted')) &&
-        (!changed.hasAny(['kybFormSubmitted']) || isOptionalBool(next, 'kybFormSubmitted')) &&
-        (!changed.hasAny(['verificationStatus']) || isOptionalString(next, 'verificationStatus', 0, 50)) &&
-        (!changed.hasAny(['verificationType']) || next.verificationType in ['none', 'kyc', 'kyb']) &&
-        (!changed.hasAny(['diditRequestId']) || isOptionalString(next, 'diditRequestId', 0, 150)) &&
-        (!changed.hasAny(['diditSessionId']) || isOptionalString(next, 'diditSessionId', 0, 150)) &&
-        (!changed.hasAny(['diditBusinessSessionId']) || isOptionalString(next, 'diditBusinessSessionId', 0, 150)) &&
-        (!changed.hasAny(['diditVendorData']) || isOptionalString(next, 'diditVendorData', 0, 150)) &&
-        (!changed.hasAny(['diditSessionKind']) || isOptionalString(next, 'diditSessionKind', 0, 50)) &&
-        (!changed.hasAny(['diditWebhookType']) || isOptionalString(next, 'diditWebhookType', 0, 100)) &&
-        (!changed.hasAny(['diditStatus']) || isOptionalString(next, 'diditStatus', 0, 50)) &&
-        (!changed.hasAny(['diditVerified']) || isOptionalBool(next, 'diditVerified')) &&
-        (!changed.hasAny(['isVerified']) || isOptionalBool(next, 'isVerified')) &&
-        (!changed.hasAny(['commissionOwed']) || isOptionalNum(next, 'commissionOwed', 0, 10000000)) &&
-        (!changed.hasAny(['totalGrossEarnings']) || isOptionalNum(next, 'totalGrossEarnings', 0, 100000000)) &&
-        (!changed.hasAny(['totalCommissionPaid']) || isOptionalNum(next, 'totalCommissionPaid', 0, 100000000)) &&
-        (!changed.hasAny(['completedTripsCount']) || (next.completedTripsCount is int && next.completedTripsCount >= 0)) &&
-        (!changed.hasAny(['completedTrips']) || (next.completedTrips is int && next.completedTrips >= 0)) &&
-        (!changed.hasAny(['isCommissionBlocked']) || isOptionalBool(next, 'isCommissionBlocked')) &&
-        (!changed.hasAny(['notificationPreferences']) || isValidNotificationPreferences(next.notificationPreferences)) &&
-        (!changed.hasAny(['deletionRequested']) || isOptionalBool(next, 'deletionRequested')) &&
-        (!changed.hasAny(['isOnline']) || isOptionalBool(next, 'isOnline')) &&
-        (!changed.hasAny(['fcmToken']) || isOptionalString(next, 'fcmToken', 0, 500)) &&
-        (!changed.hasAny(['deviceToken']) || isOptionalString(next, 'deviceToken', 0, 500)) &&
-        (!changed.hasAny(['lastTripCompletedAt']) || isOptionalTimestamp(next, 'lastTripCompletedAt')) &&
-        (!changed.hasAny(['lastSettledAt']) || isOptionalTimestamp(next, 'lastSettledAt')) &&
-        (!changed.hasAny(['deletionRequestedAt']) || isOptionalTimestamp(next, 'deletionRequestedAt')) &&
-        (!changed.hasAny(['diditUpdatedAt']) || isOptionalTimestamp(next, 'diditUpdatedAt')) &&
-        (!changed.hasAny(['lastSeen']) || isOptionalTimestamp(next, 'lastSeen')) &&
-        (!changed.hasAny(['lastUpdated']) || isOptionalTimestamp(next, 'lastUpdated')) &&
-        (!changed.hasAny(['updatedAt']) || isOptionalTimestamp(next, 'updatedAt'));
+        (!('id' in changed) || next.id == docId) &&
+        (!('firstName' in changed) || isOptionalString(next, 'firstName', 0, 80)) &&
+        (!('FirstName' in changed) || isOptionalString(next, 'FirstName', 0, 80)) &&
+        (!('lastName' in changed) || isOptionalString(next, 'lastName', 0, 80)) &&
+        (!('LastName' in changed) || isOptionalString(next, 'LastName', 0, 80)) &&
+        (!('username' in changed) || isOptionalString(next, 'username', 0, 80)) &&
+        (!('Username' in changed) || isOptionalString(next, 'Username', 0, 80)) &&
+        (!('fullName' in changed) || isOptionalString(next, 'fullName', 0, 160)) &&
+        (!('name' in changed) || isOptionalString(next, 'name', 0, 160)) &&
+        (!('email' in changed) || next.email == null || next.email == '' || isValidEmail(next.email)) &&
+        (!('Email' in changed) || next.Email == null || next.Email == '' || isValidEmail(next.Email)) &&
+        (!('phoneNumber' in changed) || isOptionalString(next, 'phoneNumber', 0, 30)) &&
+        (!('PhoneNumber' in changed) || isOptionalString(next, 'PhoneNumber', 0, 30)) &&
+        (!('phone' in changed) || isOptionalString(next, 'phone', 0, 30)) &&
+        (!('role' in changed) || next.role in ['driver', 'business_driver']) &&
+        (!('accountType' in changed) || next.accountType in ['individual', 'business']) &&
+        (!('status' in changed) || next.status in ['online', 'offline', 'busy', 'pending', 'suspended']) &&
+        (!('profilePicture' in changed) || next.profilePicture == null || next.profilePicture == '' || (isValidUrl(next.profilePicture) && next.profilePicture.size() <= 2048)) &&
+        (!('ProfilePicture' in changed) || next.ProfilePicture == null || next.ProfilePicture == '' || (isValidUrl(next.ProfilePicture) && next.ProfilePicture.size() <= 2048)) &&
+        (!('vehicleType' in changed) || isOptionalString(next, 'vehicleType', 0, 80)) &&
+        (!('truckType' in changed) || isOptionalString(next, 'truckType', 0, 80)) &&
+        (!('vehicleModel' in changed) || isOptionalString(next, 'vehicleModel', 0, 120)) &&
+        (!('licensePlate' in changed) || isOptionalString(next, 'licensePlate', 0, 40)) &&
+        (!('licenseNumber' in changed) || isOptionalString(next, 'licenseNumber', 0, 60)) &&
+        (!('license_number' in changed) || isOptionalString(next, 'license_number', 0, 60)) &&
+        (!('driverLicense' in changed) || isOptionalString(next, 'driverLicense', 0, 60)) &&
+        (!('currentLocation' in changed) || next.currentLocation == null || next.currentLocation is latlng) &&
+        (!('heading' in changed) || isOptionalNum(next, 'heading', -360, 360)) &&
+        (!('bearing' in changed) || isOptionalNum(next, 'bearing', -360, 360)) &&
+        (!('companyName' in changed) || isOptionalString(next, 'companyName', 0, 150)) &&
+        (!('registrationNumber' in changed) || isOptionalString(next, 'registrationNumber', 0, 80)) &&
+        (!('businessRegistrationNumber' in changed) || isOptionalString(next, 'businessRegistrationNumber', 0, 80)) &&
+        (!('taxNumber' in changed) || isOptionalString(next, 'taxNumber', 0, 80)) &&
+        (!('businessAddress' in changed) || isOptionalString(next, 'businessAddress', 0, 300)) &&
+        (!('emergencyContact' in changed) || isOptionalString(next, 'emergencyContact', 0, 60)) &&
+        (!('idDocumentType' in changed) || isOptionalString(next, 'idDocumentType', 0, 50)) &&
+        (!('idDocumentName' in changed) || isOptionalString(next, 'idDocumentName', 0, 120)) &&
+        (!('idDocumentNumber' in changed) || isOptionalString(next, 'idDocumentNumber', 0, 60)) &&
+        (!('idDocumentExpiry' in changed) || isOptionalString(next, 'idDocumentExpiry', 0, 30)) &&
+        (!('licenseName' in changed) || isOptionalString(next, 'licenseName', 0, 120)) &&
+        (!('licenseClass' in changed) || isOptionalString(next, 'licenseClass', 0, 100)) &&
+        (!('licenseExpiry' in changed) || isOptionalString(next, 'licenseExpiry', 0, 30)) &&
+        (!('kycFormSubmitted' in changed) || isOptionalBool(next, 'kycFormSubmitted')) &&
+        (!('kybFormSubmitted' in changed) || isOptionalBool(next, 'kybFormSubmitted')) &&
+        (!('verificationStatus' in changed) || isOptionalString(next, 'verificationStatus', 0, 50)) &&
+        (!('verification_status' in changed) || isOptionalString(next, 'verification_status', 0, 50)) &&
+        (!('verificationType' in changed) || next.verificationType in ['none', 'kyc', 'kyb']) &&
+        (!('diditRequestId' in changed) || isOptionalString(next, 'diditRequestId', 0, 150)) &&
+        (!('diditSessionId' in changed) || isOptionalString(next, 'diditSessionId', 0, 150)) &&
+        (!('diditBusinessSessionId' in changed) || isOptionalString(next, 'diditBusinessSessionId', 0, 150)) &&
+        (!('diditVendorData' in changed) || isOptionalString(next, 'diditVendorData', 0, 150)) &&
+        (!('diditSessionKind' in changed) || isOptionalString(next, 'diditSessionKind', 0, 50)) &&
+        (!('diditWebhookType' in changed) || isOptionalString(next, 'diditWebhookType', 0, 100)) &&
+        (!('diditStatus' in changed) || isOptionalString(next, 'diditStatus', 0, 50)) &&
+        (!('kycStatus' in changed) || isOptionalString(next, 'kycStatus', 0, 50)) &&
+        (!('kybStatus' in changed) || isOptionalString(next, 'kybStatus', 0, 50)) &&
+        (!('kycSessionId' in changed) || isOptionalString(next, 'kycSessionId', 0, 150)) &&
+        (!('kybSessionId' in changed) || isOptionalString(next, 'kybSessionId', 0, 150)) &&
+        (!('diditVerified' in changed) || isOptionalBool(next, 'diditVerified')) &&
+        (!('isVerified' in changed) || isOptionalBool(next, 'isVerified')) &&
+        (!('commissionOwed' in changed) || isOptionalNum(next, 'commissionOwed', 0, 10000000)) &&
+        (!('totalGrossEarnings' in changed) || isOptionalNum(next, 'totalGrossEarnings', 0, 100000000)) &&
+        (!('totalCommissionPaid' in changed) || isOptionalNum(next, 'totalCommissionPaid', 0, 100000000)) &&
+        (!('completedTripsCount' in changed) || (next.completedTripsCount is int && next.completedTripsCount >= 0)) &&
+        (!('completedTrips' in changed) || (next.completedTrips is int && next.completedTrips >= 0)) &&
+        (!('isCommissionBlocked' in changed) || isOptionalBool(next, 'isCommissionBlocked')) &&
+        (!('notificationPreferences' in changed) || isValidNotificationPreferences(next.notificationPreferences)) &&
+        (!('deletionRequested' in changed) || isOptionalBool(next, 'deletionRequested')) &&
+        (!('isOnline' in changed) || isOptionalBool(next, 'isOnline')) &&
+        (!('fcmToken' in changed) || isOptionalString(next, 'fcmToken', 0, 500)) &&
+        (!('deviceToken' in changed) || isOptionalString(next, 'deviceToken', 0, 500)) &&
+        (!('lastTripCompletedAt' in changed) || isOptionalTimestamp(next, 'lastTripCompletedAt')) &&
+        (!('lastSettledAt' in changed) || isOptionalTimestamp(next, 'lastSettledAt')) &&
+        (!('deletionRequestedAt' in changed) || isOptionalTimestamp(next, 'deletionRequestedAt')) &&
+        (!('diditUpdatedAt' in changed) || isOptionalTimestamp(next, 'diditUpdatedAt')) &&
+        (!('lastSeen' in changed) || isOptionalTimestamp(next, 'lastSeen')) &&
+        (!('lastUpdated' in changed) || isOptionalTimestamp(next, 'lastUpdated')) &&
+        (!('updatedAt' in changed) || isOptionalTimestamp(next, 'updatedAt'));
     }
 
-    function isValidDriverCommissionTransition(prev, next, changed) {
+    function isValidDriverCommissionChange(prev, next) {
       let prevOwed = (prev.get('commissionOwed', 0) is number) ? prev.get('commissionOwed', 0) : 0;
       let nextOwed = (next.get('commissionOwed', 0) is number) ? next.get('commissionOwed', 0) : 0;
       let prevPaid = (prev.get('totalCommissionPaid', 0) is number) ? prev.get('totalCommissionPaid', 0) : 0;
       let nextPaid = (next.get('totalCommissionPaid', 0) is number) ? next.get('totalCommissionPaid', 0) : 0;
-      let isUnchanged = !changed.hasAny(['commissionOwed', 'totalCommissionPaid', 'isCommissionBlocked']);
       let isAccrual = nextOwed >= prevOwed && nextPaid == prevPaid &&
         (nextOwed <= 0.005 || next.get('isCommissionBlocked', false) == true);
       let isSettlement = nextPaid > prevPaid && nextOwed >= 0 &&
         (prevOwed - nextOwed) <= (nextPaid - prevPaid) + 0.05 &&
         (nextOwed <= 0.005 || next.get('isCommissionBlocked', false) == true);
-      return isUnchanged || isAccrual || isSettlement;
+      return isAccrual || isSettlement;
     }
 
-    function isValidDriverUpdateState() {
+    function isValidDriverDiditChange(prev, next) {
+      return (next.get('diditVerified', false) != true || prev.get('diditVerified', false) == true) &&
+        (next.get('isVerified', false) != true || prev.get('isVerified', false) == true) &&
+        (!(next.get('verificationStatus', 'unverified') in ['approved', 'Approved', 'APPROVED']) || (prev.get('verificationStatus', 'unverified') in ['approved', 'Approved', 'APPROVED'])) &&
+        (!(next.get('verification_status', 'unverified') in ['approved', 'Approved', 'APPROVED']) || (prev.get('verification_status', 'unverified') in ['approved', 'Approved', 'APPROVED'])) &&
+        (!(next.get('diditStatus', 'Not Started') in ['Approved', 'approved', 'APPROVED']) || (prev.get('diditStatus', 'Not Started') in ['Approved', 'approved', 'APPROVED'])) &&
+        (!(next.get('kycStatus', 'Not Started') in ['Approved', 'approved', 'APPROVED']) || (prev.get('kycStatus', 'Not Started') in ['Approved', 'approved', 'APPROVED'])) &&
+        (!(next.get('kybStatus', 'Not Started') in ['Approved', 'approved', 'APPROVED']) || (prev.get('kybStatus', 'Not Started') in ['Approved', 'approved', 'APPROVED']));
+    }
+
+    function isValidDriverUpdateState(docId) {
       let prev = resource.data;
       let next = request.resource.data;
       let changed = next.diff(prev).affectedKeys();
       let adminImmutable = [
-        'id', 'adminApprovalStatus', 'adminApproved', 'adminApprovalDate', 'adminRejectionReason',
+        'adminApprovalStatus', 'adminApproved', 'adminApprovalDate', 'adminApprovedAt', 'adminRejectionReason',
+        'approvedBy', 'updatedBy',
         'rating', 'diditDecision',
-        'kybVerified', 'kycVerified', 'kybAdminApprovalStatus', 'kybAdminRejectionReason',
-        'kycAdminApprovalStatus', 'kycAdminRejectionReason', 'createdAt'
+        'kybVerified', 'kycVerified',
+        'kybAdminApprovalStatus', 'kybAdminApproved', 'kybAdminApprovalDate', 'kybAdminRejectionReason',
+        'kycAdminApprovalStatus', 'kycAdminApproved', 'kycAdminApprovalDate', 'kycAdminRejectionReason',
+        'createdAt'
       ];
-      let noRoleEscalation =
-        !changed.hasAny(['role']) ||
-        next.get('role', 'driver') == prev.get('role', 'driver') ||
-        next.get('role', '') in ['driver', 'business_driver'];
-      let noSelfDiditApproval =
-        (next.get('diditVerified', false) == false || prev.get('diditVerified', false) == true) &&
-        (next.get('isVerified', false) == false || prev.get('isVerified', false) == true) &&
-        (!(next.get('verificationStatus', 'unverified') in ['approved', 'Approved', 'APPROVED']) || (prev.get('verificationStatus', 'unverified') in ['approved', 'Approved', 'APPROVED'])) &&
-        (!(next.get('diditStatus', 'Not Started') in ['Approved', 'approved', 'APPROVED']) || (prev.get('diditStatus', 'Not Started') in ['Approved', 'approved', 'APPROVED']));
-      let noSelfUnsuspend =
-        (prev.get('status', 'offline') != 'suspended' || next.get('status', 'offline') == 'suspended') &&
-        (next.get('status', 'offline') != 'suspended' || prev.get('status', 'offline') == 'suspended');
-      let canGoOnline =
-        !changed.hasAny(['status']) ||
-        next.get('status', 'offline') != 'online' ||
-        prev.get('status', 'offline') == 'online' ||
-        isEligibleVerifiedDriver();
-      let deletionImmutableOnceSet =
-        prev.get('deletionRequested', false) != true || next.get('deletionRequested', false) == true;
-
-      return areImmutableFieldsUnchanged(adminImmutable) &&
-        noRoleEscalation &&
-        noSelfDiditApproval &&
-        isValidDriverCommissionTransition(prev, next, changed) &&
-        noSelfUnsuspend &&
-        canGoOnline &&
-        deletionImmutableOnceSet;
+      return !changed.hasAny(adminImmutable) &&
+        (!('id' in changed) || (!('id' in prev) && next.id == docId)) &&
+        (!('role' in changed) || next.get('role', 'driver') == prev.get('role', 'driver') || next.get('role', '') in ['driver', 'business_driver']) &&
+        (!changed.hasAny(['diditVerified', 'isVerified', 'verificationStatus', 'verification_status', 'diditStatus', 'kycStatus', 'kybStatus']) || isValidDriverDiditChange(prev, next)) &&
+        (!changed.hasAny(['commissionOwed', 'totalCommissionPaid', 'isCommissionBlocked']) || isValidDriverCommissionChange(prev, next)) &&
+        (
+          !('status' in changed) || (
+            (prev.get('status', 'offline') != 'suspended' || next.get('status', 'offline') == 'suspended') &&
+            (next.get('status', 'offline') != 'suspended' || prev.get('status', 'offline') == 'suspended') &&
+            (next.get('status', 'offline') != 'online' || prev.get('status', 'offline') == 'online' || isEligibleVerifiedDriver())
+          )
+        ) &&
+        (!('deletionRequested' in changed) || prev.get('deletionRequested', false) != true || next.get('deletionRequested', false) == true);
     }
 
     function isValidSelfAccountDeletionArchive() {
@@ -762,12 +809,12 @@ service cloud.firestore {
         (
           !('profilePicture' in data) || data.profilePicture == null ||
           data.profilePicture == '' ||
-          (isValidUrl(data.profilePicture) && data.profilePicture.size() <= 1000)
+          (isValidUrl(data.profilePicture) && data.profilePicture.size() <= 2048)
         ) &&
         (
           !('ProfilePicture' in data) || data.ProfilePicture == null ||
           data.ProfilePicture == '' ||
-          (isValidUrl(data.ProfilePicture) && data.ProfilePicture.size() <= 1000)
+          (isValidUrl(data.ProfilePicture) && data.ProfilePicture.size() <= 2048)
         ) &&
         isOptionalString(data, 'gender', 0, 30) &&
         isOptionalString(data, 'dateOfBirth', 0, 30) &&
@@ -850,68 +897,158 @@ service cloud.firestore {
         !('diditDecision' in data);
     }
 
-    function isValidNonDriverUserUpdateState() {
-      let prev = resource.data;
+    function isValidNonDriverUserChangedFields(docId) {
       let next = request.resource.data;
-      let adminImmutable = [
-        'id', 'diditDecision', 'adminApprovalDate',
-        'kycAdminApprovalDate', 'kybAdminApprovalDate',
-        'kycAdminRejectionReason', 'kybAdminRejectionReason', 'createdAt'
-      ];
-      let blockedStatuses = ['blocked', 'suspended', 'disabled'];
-      let noSelfUnblock =
-        (!(prev.get('status', 'active') in blockedStatuses) || next.get('status', 'active') == prev.get('status', 'active')) &&
-        ((prev.get('status', 'active') in blockedStatuses) || !(next.get('status', 'active') in blockedStatuses));
+      let changed = next.diff(resource.data).affectedKeys();
+      return changed.hasOnly(allowedNonDriverUserKeys()) &&
+        (!('id' in changed) || next.id == docId) &&
+        (!('role' in changed) || next.role in ['user', 'client', 'shipper', 'owner', 'business_shipper', 'agent', 'driver', 'business_driver']) &&
+        (!('accountType' in changed) || next.accountType in ['individual', 'business']) &&
+        (!('status' in changed) || next.status in ['online', 'offline', 'busy', 'active', 'blocked', 'suspended', 'disabled']) &&
+        (!('isOnline' in changed) || isOptionalBool(next, 'isOnline')) &&
+        (!('lastSeen' in changed) || isOptionalTimestamp(next, 'lastSeen')) &&
+        (!('firstName' in changed) || isOptionalString(next, 'firstName', 0, 80)) &&
+        (!('FirstName' in changed) || isOptionalString(next, 'FirstName', 0, 80)) &&
+        (!('lastName' in changed) || isOptionalString(next, 'lastName', 0, 80)) &&
+        (!('LastName' in changed) || isOptionalString(next, 'LastName', 0, 80)) &&
+        (!('username' in changed) || isOptionalString(next, 'username', 0, 80)) &&
+        (!('Username' in changed) || isOptionalString(next, 'Username', 0, 80)) &&
+        (!('email' in changed) || next.email == null || next.email == '' || isValidEmail(next.email)) &&
+        (!('Email' in changed) || next.Email == null || next.Email == '' || isValidEmail(next.Email)) &&
+        (!('phoneNumber' in changed) || isOptionalString(next, 'phoneNumber', 0, 30)) &&
+        (!('PhoneNumber' in changed) || isOptionalString(next, 'PhoneNumber', 0, 30)) &&
+        (!('profilePicture' in changed) || next.profilePicture == null || next.profilePicture == '' || (isValidUrl(next.profilePicture) && next.profilePicture.size() <= 2048)) &&
+        (!('ProfilePicture' in changed) || next.ProfilePicture == null || next.ProfilePicture == '' || (isValidUrl(next.ProfilePicture) && next.ProfilePicture.size() <= 2048)) &&
+        (!('gender' in changed) || isOptionalString(next, 'gender', 0, 30)) &&
+        (!('dateOfBirth' in changed) || isOptionalString(next, 'dateOfBirth', 0, 30)) &&
+        (!('country' in changed) || isOptionalString(next, 'country', 0, 80)) &&
+        (!('countryCode' in changed) || isOptionalString(next, 'countryCode', 0, 15)) &&
+        (!('allowDataUsage' in changed) || isOptionalBool(next, 'allowDataUsage')) &&
+        (!('fcmToken' in changed) || isOptionalString(next, 'fcmToken', 0, 500)) &&
+        (!('deviceToken' in changed) || isOptionalString(next, 'deviceToken', 0, 500)) &&
+        (!('defaultAddressId' in changed) || isOptionalString(next, 'defaultAddressId', 0, 128)) &&
+        (!('notificationPreferences' in changed) || isValidNotificationPreferences(next.notificationPreferences)) &&
+        (!('vehicleType' in changed) || isOptionalString(next, 'vehicleType', 0, 80)) &&
+        (!('vehicleModel' in changed) || isOptionalString(next, 'vehicleModel', 0, 120)) &&
+        (!('licensePlate' in changed) || isOptionalString(next, 'licensePlate', 0, 40)) &&
+        (!('currentLocation' in changed) || next.currentLocation == null || next.currentLocation is latlng) &&
+        (!('companyName' in changed) || isOptionalString(next, 'companyName', 0, 150)) &&
+        (!('registrationNumber' in changed) || isOptionalString(next, 'registrationNumber', 0, 80)) &&
+        (!('businessRegistrationNumber' in changed) || isOptionalString(next, 'businessRegistrationNumber', 0, 80)) &&
+        (!('taxNumber' in changed) || isOptionalString(next, 'taxNumber', 0, 80)) &&
+        (!('businessAddress' in changed) || isOptionalString(next, 'businessAddress', 0, 300)) &&
+        (!('idDocumentType' in changed) || isOptionalString(next, 'idDocumentType', 0, 50)) &&
+        (!('idDocumentName' in changed) || isOptionalString(next, 'idDocumentName', 0, 120)) &&
+        (!('idDocumentNumber' in changed) || isOptionalString(next, 'idDocumentNumber', 0, 60)) &&
+        (!('idDocumentExpiry' in changed) || isOptionalString(next, 'idDocumentExpiry', 0, 30)) &&
+        (!('kycFormSubmitted' in changed) || isOptionalBool(next, 'kycFormSubmitted')) &&
+        (!('kybFormSubmitted' in changed) || isOptionalBool(next, 'kybFormSubmitted')) &&
+        (!('kycVerified' in changed) || isOptionalBool(next, 'kycVerified')) &&
+        (!('kycStatus' in changed) || isOptionalString(next, 'kycStatus', 0, 50)) &&
+        (!('kycSessionId' in changed) || isOptionalString(next, 'kycSessionId', 0, 150)) &&
+        (!('kycAdminApprovalStatus' in changed) || isOptionalString(next, 'kycAdminApprovalStatus', 0, 50)) &&
+        (!('kycAdminApproved' in changed) || isOptionalBool(next, 'kycAdminApproved')) &&
+        (!('kybVerified' in changed) || isOptionalBool(next, 'kybVerified')) &&
+        (!('kybStatus' in changed) || isOptionalString(next, 'kybStatus', 0, 50)) &&
+        (!('kybSessionId' in changed) || isOptionalString(next, 'kybSessionId', 0, 150)) &&
+        (!('kybAdminApprovalStatus' in changed) || isOptionalString(next, 'kybAdminApprovalStatus', 0, 50)) &&
+        (!('kybAdminApproved' in changed) || isOptionalBool(next, 'kybAdminApproved')) &&
+        (!('verificationStatus' in changed) || isOptionalString(next, 'verificationStatus', 0, 50)) &&
+        (!('verification_status' in changed) || isOptionalString(next, 'verification_status', 0, 50)) &&
+        (!('verificationType' in changed) || next.verificationType in ['none', 'kyc', 'kyb']) &&
+        (!('diditRequestId' in changed) || isOptionalString(next, 'diditRequestId', 0, 150)) &&
+        (!('diditSessionId' in changed) || isOptionalString(next, 'diditSessionId', 0, 150)) &&
+        (!('diditBusinessSessionId' in changed) || isOptionalString(next, 'diditBusinessSessionId', 0, 150)) &&
+        (!('diditVendorData' in changed) || isOptionalString(next, 'diditVendorData', 0, 150)) &&
+        (!('diditSessionKind' in changed) || isOptionalString(next, 'diditSessionKind', 0, 50)) &&
+        (!('diditWebhookType' in changed) || isOptionalString(next, 'diditWebhookType', 0, 100)) &&
+        (!('diditStatus' in changed) || isOptionalString(next, 'diditStatus', 0, 50)) &&
+        (!('diditVerified' in changed) || isOptionalBool(next, 'diditVerified')) &&
+        (!('isVerified' in changed) || isOptionalBool(next, 'isVerified')) &&
+        (!('verifiedAt' in changed) || isOptionalTimestampOrDateString(next, 'verifiedAt')) &&
+        (!('rejectionReason' in changed) || isOptionalString(next, 'rejectionReason', 0, 500)) &&
+        (!('adminApprovalStatus' in changed) || isOptionalString(next, 'adminApprovalStatus', 0, 50)) &&
+        (!('adminApproved' in changed) || isOptionalBool(next, 'adminApproved')) &&
+        (!('adminRejectionReason' in changed) || isOptionalString(next, 'adminRejectionReason', 0, 500)) &&
+        (!('deletionRequested' in changed) || isOptionalBool(next, 'deletionRequested')) &&
+        (!('deletionRequestedAt' in changed) || isOptionalTimestamp(next, 'deletionRequestedAt')) &&
+        (!('diditUpdatedAt' in changed) || isOptionalTimestamp(next, 'diditUpdatedAt')) &&
+        (!('lastUpdated' in changed) || isOptionalTimestamp(next, 'lastUpdated')) &&
+        (!('updatedAt' in changed) || isOptionalTimestamp(next, 'updatedAt'));
+    }
 
-      // Prevent self-escalation of KYC/KYB verification; allow track-switching to mirror an already-earned track
-      let noSelfDiditApproval =
-        (next.get('kycVerified', false) == false || prev.get('kycVerified', false) == true) &&
-        (next.get('kybVerified', false) == false || prev.get('kybVerified', false) == true) &&
-        (next.get('isVerified', false) == false || prev.get('isVerified', false) == true) &&
+    function isValidNonDriverDiditChange(prev, next) {
+      return (next.get('kycVerified', false) != true || prev.get('kycVerified', false) == true) &&
+        (next.get('kybVerified', false) != true || prev.get('kybVerified', false) == true) &&
+        (!(next.get('kycStatus', 'Not Started') in ['Approved', 'approved', 'APPROVED']) || (prev.get('kycStatus', 'Not Started') in ['Approved', 'approved', 'APPROVED'])) &&
+        (!(next.get('kybStatus', 'Not Started') in ['Approved', 'approved', 'APPROVED']) || (prev.get('kybStatus', 'Not Started') in ['Approved', 'approved', 'APPROVED'])) &&
+        (next.get('isVerified', false) != true || prev.get('isVerified', false) == true) &&
         (
-          next.get('diditVerified', false) == false ||
+          next.get('diditVerified', false) != true ||
           prev.get('diditVerified', false) == true ||
           (next.get('accountType', 'individual') == 'business' && prev.get('kybVerified', false) == true) ||
           (next.get('accountType', 'individual') == 'individual' && prev.get('kycVerified', false) == true)
         ) &&
         (
-          next.get('verificationStatus', 'unverified') != 'approved' ||
-          prev.get('verificationStatus', 'unverified') == 'approved' ||
+          !(next.get('verificationStatus', 'unverified') in ['approved', 'Approved', 'APPROVED']) ||
+          (prev.get('verificationStatus', 'unverified') in ['approved', 'Approved', 'APPROVED']) ||
           (next.get('accountType', 'individual') == 'business' && prev.get('kybVerified', false) == true) ||
           (next.get('accountType', 'individual') == 'individual' && prev.get('kycVerified', false) == true)
         ) &&
         (
-          next.get('diditStatus', 'Not Started') != 'Approved' ||
-          prev.get('diditStatus', 'Not Started') == 'Approved' ||
-          (next.get('accountType', 'individual') == 'business' && prev.get('kybStatus', 'Not Started') == 'Approved') ||
-          (next.get('accountType', 'individual') == 'individual' && prev.get('kycStatus', 'Not Started') == 'Approved')
-        );
-      // Prevent self-escalation of Admin approval; allow track-switching to mirror an already-approved track
-      let noSelfAdminApproval =
-        (next.get('kycAdminApprovalStatus', 'pending') != 'approved' || prev.get('kycAdminApprovalStatus', 'pending') == 'approved') &&
-        (next.get('kybAdminApprovalStatus', 'pending') != 'approved' || prev.get('kybAdminApprovalStatus', 'pending') == 'approved') &&
-        (next.get('kycAdminApproved', false) == false || prev.get('kycAdminApproved', false) == true) &&
-        (next.get('kybAdminApproved', false) == false || prev.get('kybAdminApproved', false) == true) &&
-        (
-          next.get('adminApprovalStatus', 'pending') != 'approved' ||
-          prev.get('adminApprovalStatus', 'pending') == 'approved' ||
-          (next.get('accountType', 'individual') == 'business' && prev.get('kybAdminApprovalStatus', 'pending') == 'approved') ||
-          (next.get('accountType', 'individual') == 'individual' && prev.get('kycAdminApprovalStatus', 'pending') == 'approved')
+          !(next.get('verification_status', 'unverified') in ['approved', 'Approved', 'APPROVED']) ||
+          (prev.get('verification_status', 'unverified') in ['approved', 'Approved', 'APPROVED']) ||
+          (next.get('accountType', 'individual') == 'business' && prev.get('kybVerified', false) == true) ||
+          (next.get('accountType', 'individual') == 'individual' && prev.get('kycVerified', false) == true)
         ) &&
         (
-          next.get('adminApproved', false) == false ||
-          prev.get('adminApproved', false) == true ||
-          (next.get('accountType', 'individual') == 'business' && prev.get('kybAdminApprovalStatus', 'pending') == 'approved') ||
-          (next.get('accountType', 'individual') == 'individual' && prev.get('kycAdminApprovalStatus', 'pending') == 'approved')
+          !(next.get('diditStatus', 'Not Started') in ['Approved', 'approved', 'APPROVED']) ||
+          (prev.get('diditStatus', 'Not Started') in ['Approved', 'approved', 'APPROVED']) ||
+          (next.get('accountType', 'individual') == 'business' && prev.get('kybStatus', 'Not Started') in ['Approved', 'approved', 'APPROVED']) ||
+          (next.get('accountType', 'individual') == 'individual' && prev.get('kycStatus', 'Not Started') in ['Approved', 'approved', 'APPROVED'])
         );
-      let deletionImmutableOnceSet =
-        prev.get('deletionRequested', false) != true || next.get('deletionRequested', false) == true;
+    }
 
-      return areImmutableFieldsUnchanged(adminImmutable) &&
-        noSelfUnblock &&
-        noSelfDiditApproval &&
-        noSelfAdminApproval &&
-        deletionImmutableOnceSet;
+    function isValidNonDriverAdminApprovalChange(prev, next) {
+      return (!(next.get('kycAdminApprovalStatus', 'pending') in ['approved', 'Approved', 'APPROVED']) || (prev.get('kycAdminApprovalStatus', 'pending') in ['approved', 'Approved', 'APPROVED'])) &&
+        (!(next.get('kybAdminApprovalStatus', 'pending') in ['approved', 'Approved', 'APPROVED']) || (prev.get('kybAdminApprovalStatus', 'pending') in ['approved', 'Approved', 'APPROVED'])) &&
+        (next.get('kycAdminApproved', false) != true || prev.get('kycAdminApproved', false) == true) &&
+        (next.get('kybAdminApproved', false) != true || prev.get('kybAdminApproved', false) == true) &&
+        (
+          !(next.get('adminApprovalStatus', 'pending') in ['approved', 'Approved', 'APPROVED']) ||
+          (prev.get('adminApprovalStatus', 'pending') in ['approved', 'Approved', 'APPROVED']) ||
+          (next.get('accountType', 'individual') == 'business' && prev.get('kybAdminApprovalStatus', 'pending') in ['approved', 'Approved', 'APPROVED']) ||
+          (next.get('accountType', 'individual') == 'individual' && prev.get('kycAdminApprovalStatus', 'pending') in ['approved', 'Approved', 'APPROVED'])
+        ) &&
+        (
+          next.get('adminApproved', false) != true ||
+          prev.get('adminApproved', false) == true ||
+          (next.get('accountType', 'individual') == 'business' && prev.get('kybAdminApprovalStatus', 'pending') in ['approved', 'Approved', 'APPROVED']) ||
+          (next.get('accountType', 'individual') == 'individual' && prev.get('kycAdminApprovalStatus', 'pending') in ['approved', 'Approved', 'APPROVED'])
+        );
+    }
+
+    function isValidNonDriverUserUpdateState(docId) {
+      let prev = resource.data;
+      let next = request.resource.data;
+      let changed = next.diff(prev).affectedKeys();
+      let adminImmutable = [
+        'diditDecision', 'adminApprovalDate', 'adminApprovedAt', 'approvedBy', 'updatedBy',
+        'kycAdminApprovalDate', 'kybAdminApprovalDate',
+        'kycAdminRejectionReason', 'kybAdminRejectionReason', 'createdAt'
+      ];
+      let blockedStatuses = ['blocked', 'suspended', 'disabled'];
+      return !changed.hasAny(adminImmutable) &&
+        (!('id' in changed) || (!('id' in prev) && next.id == docId)) &&
+        (
+          !('status' in changed) || (
+            (!(prev.get('status', 'active') in blockedStatuses) || next.get('status', 'active') == prev.get('status', 'active')) &&
+            ((prev.get('status', 'active') in blockedStatuses) || !(next.get('status', 'active') in blockedStatuses))
+          )
+        ) &&
+        (!changed.hasAny(['kycVerified', 'kybVerified', 'kycStatus', 'kybStatus', 'isVerified', 'diditVerified', 'verificationStatus', 'verification_status', 'diditStatus']) || isValidNonDriverDiditChange(prev, next)) &&
+        (!changed.hasAny(['kycAdminApprovalStatus', 'kybAdminApprovalStatus', 'kycAdminApproved', 'kybAdminApproved', 'adminApprovalStatus', 'adminApproved']) || isValidNonDriverAdminApprovalChange(prev, next)) &&
+        (!('deletionRequested' in changed) || prev.get('deletionRequested', false) != true || next.get('deletionRequested', false) == true);
     }
 
     function isValidAdminAccountCreate(data, userId) {
@@ -1849,7 +1986,18 @@ service cloud.firestore {
     function isBookingChatUnlocked(bookingId) {
       let bPath = /databases/$(database)/documents/bookings/$(bookingId);
       return exists(bPath) &&
-        !(get(bPath).data.get('status', 'pending') in ['delivered', 'completed', 'cancelled']);
+        !(get(bPath).data.get('status', 'pending') in [
+          'pending', 'Pending', 'PENDING',
+          'available', 'Available', 'AVAILABLE',
+          'open', 'Open', 'OPEN',
+          'unassigned', 'Unassigned', 'UNASSIGNED',
+          'delivered', 'Delivered', 'DELIVERED',
+          'completed', 'Completed', 'COMPLETED',
+          'cancelled', 'Cancelled', 'CANCELLED',
+          'canceled', 'Canceled', 'CANCELED',
+          'rejected', 'Rejected', 'REJECTED',
+          'expired', 'Expired', 'EXPIRED'
+        ]);
     }
 
     function isValidChatMessageCreate(data) {
@@ -1938,11 +2086,12 @@ service cloud.firestore {
       );
       allow update: if (
         isOwner(driverId) && (
-          isValidSelfAccountDeletionArchive() ||
+          isValidSafeProfileSelfUpdate() ||
           (
-            isValidDriverChangedFields(driverId) &&
-            isValidDriverUpdateState()
-          )
+            isValidDriverUpdateState(driverId) &&
+            isValidDriverChangedFields(driverId)
+          ) ||
+          isValidSelfAccountDeletionArchive()
         )
       ) || (
         (isSuperAdmin() || hasAdminScreen('drivers') || hasAdminScreen('transporters') || hasAdminScreen('bookings') || hasAdminScreen('financials')) &&
@@ -2063,15 +2212,16 @@ service cloud.firestore {
         !isAdminAccountData(resource.data) &&
         !isAdminAccountData(request.resource.data) &&
         (
-          isValidSelfAccountDeletionArchive() ||
+          isValidSafeProfileSelfUpdate() ||
           (
-            isValidDriverChangedFields(userId) &&
-            isValidDriverUpdateState()
+            (
+              resource.data.get('role', '') in ['driver', 'business_driver'] ||
+              exists(/databases/$(database)/documents/drivers/$(userId))
+            )
+              ? (isValidDriverUpdateState(userId) && isValidDriverChangedFields(userId))
+              : (isValidNonDriverUserUpdateState(userId) && isValidNonDriverUserChangedFields(userId))
           ) ||
-          (
-            isValidNonDriverUserDoc(request.resource.data, userId) &&
-            isValidNonDriverUserUpdateState()
-          )
+          isValidSelfAccountDeletionArchive()
         )
       ) || (
         isSuperAdmin() &&

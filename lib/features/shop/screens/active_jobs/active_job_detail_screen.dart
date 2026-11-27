@@ -6,6 +6,7 @@ import 'package:get_storage/get_storage.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 import 'package:iconsax/iconsax.dart';
 import '../../../../commons/widgets/branding/haujzo_brand_logo.dart';
+import '../../../../commons/widgets/loader/loaders.dart';
 import '../../../../data/repositories/support/support_config_repository.dart';
 import '../../../../data/services/geofence_config_service.dart';
 import '../../../../routes/routes.dart';
@@ -31,16 +32,45 @@ class _ActiveJobDetailScreenState extends State<ActiveJobDetailScreen> {
   BookingModel get currentBooking {
     if (!Get.isRegistered<ActiveJobsController>()) return widget.booking;
     final controller = Get.find<ActiveJobsController>();
-    for (final b in controller.activeBookings) {
-      if (b.id == widget.booking.id || (b.bookingId.isNotEmpty && b.bookingId == widget.booking.bookingId)) {
-        return b;
+
+    // Synthetic cancelled history entries (cx_*) must never match an active trip by bookingId.
+    if (widget.booking.isCancelledRecord) {
+      for (final b in controller.cancelledBookings) {
+        if (b.id == widget.booking.id) return b;
       }
+      return widget.booking;
+    }
+
+    // 1. Exact document ID match across all categorized lists
+    for (final b in controller.activeBookings) {
+      if (b.id == widget.booking.id) return b;
     }
     for (final b in controller.completedBookings) {
-      if (b.id == widget.booking.id || (b.bookingId.isNotEmpty && b.bookingId == widget.booking.bookingId)) {
-        return b;
+      if (b.id == widget.booking.id) return b;
+    }
+    for (final b in controller.cancelledBookings) {
+      if (b.id == widget.booking.id) return b;
+    }
+
+    // 2. Fallback to manifest bookingId match (excluding cx_* history docs)
+    if (widget.booking.bookingId.isNotEmpty) {
+      for (final b in controller.activeBookings) {
+        if (!b.isCancelledRecord && b.bookingId == widget.booking.bookingId) {
+          return b;
+        }
+      }
+      for (final b in controller.completedBookings) {
+        if (!b.isCancelledRecord && b.bookingId == widget.booking.bookingId) {
+          return b;
+        }
+      }
+      for (final b in controller.cancelledBookings) {
+        if (!b.isCancelledRecord && b.bookingId == widget.booking.bookingId) {
+          return b;
+        }
       }
     }
+
     return widget.booking;
   }
 
@@ -49,9 +79,7 @@ class _ActiveJobDetailScreenState extends State<ActiveJobDetailScreen> {
     super.initState();
     final controller = Get.find<ActiveJobsController>();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      final status = currentBooking.status.toLowerCase().trim();
-      final isEnded = status == 'delivered' || status == 'completed' || status == 'cancelled';
-      if (isEnded) {
+      if (currentBooking.isEnded) {
         controller.loadEndedTripStaticRoute(currentBooking);
       } else {
         controller.initActiveJobMap(currentBooking);
@@ -98,8 +126,8 @@ class _ActiveJobDetailScreenState extends State<ActiveJobDetailScreen> {
 
     return Obx(() {
       final booking = currentBooking;
-      final status = booking.status.toLowerCase().trim();
-      final isEnded = status == 'delivered' || status == 'completed' || status == 'cancelled';
+      final isEnded = booking.isEnded;
+      final isReceiptEligible = ReceiptGenerator.isReceiptEligible(booking);
 
       String shortId = booking.bookingId;
       if (shortId.isEmpty) {
@@ -131,39 +159,40 @@ class _ActiveJobDetailScreenState extends State<ActiveJobDetailScreen> {
           elevation: 0.5,
           iconTheme: IconThemeData(color: isDark ? Colors.white : Colors.black),
           actions: [
-            Stack(
-              alignment: Alignment.center,
-              children: [
-                IconButton(
-                  icon: const Icon(Iconsax.messages_2, color: AvailColors.primary),
-                  tooltip: 'In-App Trip Chat',
-                  onPressed: () => Get.to(() => TripChatScreen(booking: booking)),
-                ),
-                Positioned(
-                  right: 6,
-                  top: 8,
-                  child: UnreadChatBadge(booking: booking, compact: true),
-                ),
-              ],
-            ),
+            if (booking.isChatActive)
+              Stack(
+                alignment: Alignment.center,
+                children: [
+                  IconButton(
+                    icon: const Icon(Iconsax.messages_2, color: AvailColors.primary),
+                    tooltip: 'In-App Trip Chat',
+                    onPressed: () => Get.to(() => TripChatScreen(booking: booking)),
+                  ),
+                  Positioned(
+                    right: 6,
+                    top: 8,
+                    child: UnreadChatBadge(booking: booking, compact: true),
+                  ),
+                ],
+              ),
             IconButton(
               icon: const Icon(Iconsax.support, color: AvailColors.primary),
               tooltip: 'Support & Emergency SOS',
               onPressed: () => _showTripSupportSheet(context, booking, shortId),
             ),
-            if (isEnded)
+            if (isReceiptEligible)
               IconButton(
                 icon: const Icon(Iconsax.receipt_item, color: Colors.green),
                 tooltip: 'Download Official Receipt',
                 onPressed: () => ReceiptGenerator.downloadOrShareReceipt(context, booking),
               )
-            else if (GetStorage().read('is_company_driver') == true)
+            else if (!isEnded && GetStorage().read('is_company_driver') == true)
               IconButton(
                 icon: const Icon(Iconsax.buildings, color: Colors.blue),
                 tooltip: 'Fleet Manager Support',
                 onPressed: () => controller.showCompanyDriverManagerContactDialog(context, booking),
               )
-            else
+            else if (!isEnded)
               IconButton(
                 icon: const Icon(Iconsax.close_circle, color: Colors.red),
                 tooltip: 'Cancel / Release Freight',
@@ -1140,8 +1169,7 @@ class _ActiveJobDetailScreenState extends State<ActiveJobDetailScreen> {
   /// STANDARD CLEAN DETAIL BODY FOR COMPLETED OR CANCELLED TRIPS (No dynamic routing)
   Widget _buildEndedTripDetailBody(BuildContext context, BookingModel booking, ActiveJobsController controller) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final status = booking.status.toLowerCase().trim();
-    final isDelivered = status == 'delivered' || status == 'completed';
+    final isDelivered = ReceiptGenerator.isReceiptEligible(booking);
 
     final gross = booking.price;
     final commissionPercent = booking.platformCommissionPercent ?? 15.0;
@@ -1372,41 +1400,74 @@ class _ActiveJobDetailScreenState extends State<ActiveJobDetailScreen> {
                 _buildAttachedDocumentsCard(context, booking, controller),
                 const SizedBox(height: 20),
 
-                // View & Download Official PDF Receipt Buttons
-                Row(
-                  children: [
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        onPressed: () => _showOfficialReceiptDialog(context, booking),
-                        icon: Icon(Iconsax.eye, size: 16, color: isDark ? Colors.white : Colors.black87),
-                        label: Text(
-                          'Preview Receipt',
-                          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: isDark ? Colors.white : Colors.black87),
-                        ),
-                        style: OutlinedButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(vertical: 14),
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-                          side: BorderSide(color: isDark ? const Color(0xFF334155) : Colors.grey.shade300),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      flex: 2,
-                      child: ElevatedButton.icon(
-                        onPressed: () => ReceiptGenerator.downloadOrShareReceipt(context, booking),
-                        icon: const Icon(Iconsax.document_download, size: 18, color: Colors.black),
-                        label: const Text('Download PDF Receipt', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.black)),
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: AvailColors.primary,
-                          padding: const EdgeInsets.symmetric(vertical: 14),
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-                          elevation: 0,
+                // View & Download Official PDF Receipt Buttons (Completed/Delivered Trips ONLY)
+                if (isDelivered)
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: () => _showOfficialReceiptDialog(context, booking),
+                          icon: Icon(Iconsax.eye, size: 16, color: isDark ? Colors.white : Colors.black87),
+                          label: Text(
+                            'Preview Receipt',
+                            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: isDark ? Colors.white : Colors.black87),
+                          ),
+                          style: OutlinedButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(vertical: 14),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                            side: BorderSide(color: isDark ? const Color(0xFF334155) : Colors.grey.shade300),
+                          ),
                         ),
                       ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        flex: 2,
+                        child: ElevatedButton.icon(
+                          onPressed: () => ReceiptGenerator.downloadOrShareReceipt(context, booking),
+                          icon: const Icon(Iconsax.document_download, size: 18, color: Colors.black),
+                          label: const Text('Download PDF Receipt', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.black)),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: AvailColors.primary,
+                            padding: const EdgeInsets.symmetric(vertical: 14),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                            elevation: 0,
+                          ),
+                        ),
+                      ),
+                    ],
+                  )
+                else
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                    decoration: BoxDecoration(
+                      color: isDark ? const Color(0xFF1E293B) : Colors.grey.shade100,
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(
+                        color: isDark ? const Color(0xFF334155) : Colors.grey.shade300,
+                      ),
                     ),
-                  ],
-                ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          Iconsax.info_circle,
+                          size: 18,
+                          color: isDark ? Colors.grey.shade400 : Colors.grey.shade700,
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            'Official freight receipts are not generated or downloadable for cancelled trips.',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: isDark ? Colors.grey.shade300 : Colors.grey.shade700,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
               ],
             ),
           ),
@@ -1417,6 +1478,13 @@ class _ActiveJobDetailScreenState extends State<ActiveJobDetailScreen> {
 
   /// OFFICIAL RECEIPT MODAL DIALOG
   void _showOfficialReceiptDialog(BuildContext context, BookingModel booking) {
+    if (!ReceiptGenerator.isReceiptEligible(booking)) {
+      AvailLoaders.warningSnackBar(
+        title: 'Receipt Unavailable',
+        message: 'Official freight receipts are only available for completed and delivered trips.',
+      );
+      return;
+    }
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final gross = booking.price;
     final commissionPercent = booking.platformCommissionPercent ?? 15.0;
@@ -1709,40 +1777,68 @@ class _ActiveJobDetailScreenState extends State<ActiveJobDetailScreen> {
                 Row(
                   children: [
                     Expanded(
-                      child: Stack(
-                        clipBehavior: Clip.none,
-                        children: [
-                          SizedBox(
-                            width: double.infinity,
-                            child: ElevatedButton.icon(
-                              onPressed: () =>
-                                  Get.to(() => TripChatScreen(booking: booking)),
-                              icon: const Icon(Iconsax.messages_2,
-                                  size: 14, color: Colors.black),
-                              label: const Text('In-App Chat',
-                                  style: TextStyle(
+                      child: booking.isChatActive
+                          ? Stack(
+                              clipBehavior: Clip.none,
+                              children: [
+                                SizedBox(
+                                  width: double.infinity,
+                                  child: ElevatedButton.icon(
+                                    onPressed: () => Get.to(
+                                        () => TripChatScreen(booking: booking)),
+                                    icon: const Icon(Iconsax.messages_2,
+                                        size: 14, color: Colors.black),
+                                    label: const Text('In-App Chat',
+                                        style: TextStyle(
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.w800,
+                                            color: Colors.black)),
+                                    style: ElevatedButton.styleFrom(
+                                      backgroundColor: AvailColors.primary,
+                                      padding: const EdgeInsets.symmetric(
+                                          vertical: 8),
+                                      minimumSize: Size.zero,
+                                      shape: RoundedRectangleBorder(
+                                          borderRadius:
+                                              BorderRadius.circular(8)),
+                                      elevation: 0,
+                                    ),
+                                  ),
+                                ),
+                                Positioned(
+                                  right: -4,
+                                  top: -4,
+                                  child: UnreadChatBadge(
+                                      booking: booking, compact: true),
+                                ),
+                              ],
+                            )
+                          : Container(
+                              padding: const EdgeInsets.symmetric(
+                                  vertical: 8, horizontal: 8),
+                              decoration: BoxDecoration(
+                                color: Colors.grey.withValues(alpha: 0.14),
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border.all(
+                                    color: Colors.grey.withValues(alpha: 0.25)),
+                              ),
+                              child: const Row(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  Icon(Iconsax.lock,
+                                      size: 13, color: Colors.grey),
+                                  SizedBox(width: 5),
+                                  Text(
+                                    'Chat Closed',
+                                    style: TextStyle(
                                       fontSize: 11,
-                                      fontWeight: FontWeight.w800,
-                                      color: Colors.black)),
-                              style: ElevatedButton.styleFrom(
-                                backgroundColor: AvailColors.primary,
-                                padding:
-                                    const EdgeInsets.symmetric(vertical: 8),
-                                minimumSize: Size.zero,
-                                shape: RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.circular(8)),
-                                elevation: 0,
+                                      fontWeight: FontWeight.w700,
+                                      color: Colors.grey,
+                                    ),
+                                  ),
+                                ],
                               ),
                             ),
-                          ),
-                          Positioned(
-                            right: -4,
-                            top: -4,
-                            child:
-                                UnreadChatBadge(booking: booking, compact: true),
-                          ),
-                        ],
-                      ),
                     ),
                     const SizedBox(width: 6),
                     InkWell(

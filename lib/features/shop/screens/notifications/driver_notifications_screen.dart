@@ -281,6 +281,7 @@ class DriverNotificationsScreen extends StatelessWidget {
         iconFg = Colors.orange;
         break;
       case 'chat':
+      case 'message':
         iconData = Iconsax.message;
         iconBg = isDark ? Colors.purple.withValues(alpha: 0.15) : Colors.purple.shade50;
         iconFg = Colors.purple;
@@ -291,14 +292,16 @@ class DriverNotificationsScreen extends StatelessWidget {
         iconFg = Colors.blue;
     }
 
+    final actionLabel = _getActionLabel(item.type);
     final dateStr = DateFormat('dd MMM, hh:mm a').format(item.timestamp);
     final isUnread = !item.isRead;
 
     return InkWell(
-      onTap: () {
+      onTap: () async {
         if (isUnread) {
           controller.markAsRead(item);
         }
+        await NotificationService.instance.handleNotificationModelTap(item);
       },
       borderRadius: BorderRadius.circular(16),
       child: Container(
@@ -399,12 +402,32 @@ class DriverNotificationsScreen extends StatelessWidget {
                         dateStr,
                         style: TextStyle(fontSize: 10, color: Colors.grey[500], fontWeight: FontWeight.bold),
                       ),
-                      InkWell(
-                        onTap: () => controller.deleteNotification(item),
-                        child: const Padding(
-                          padding: EdgeInsets.all(2),
-                          child: Icon(Iconsax.trash, size: 14, color: Colors.grey),
-                        ),
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            actionLabel,
+                            style: TextStyle(
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w700,
+                              color: isDark ? AvailColors.primary : AvailColors.secondary,
+                            ),
+                          ),
+                          const SizedBox(width: 2),
+                          Icon(
+                            Icons.chevron_right_rounded,
+                            size: 15,
+                            color: isDark ? AvailColors.primary : AvailColors.secondary,
+                          ),
+                          const SizedBox(width: 10),
+                          InkWell(
+                            onTap: () => controller.deleteNotification(item),
+                            child: const Padding(
+                              padding: EdgeInsets.all(2),
+                              child: Icon(Iconsax.trash, size: 14, color: Colors.grey),
+                            ),
+                          ),
+                        ],
                       ),
                     ],
                   ),
@@ -415,6 +438,26 @@ class DriverNotificationsScreen extends StatelessWidget {
         ),
       ),
     );
+  }
+
+  String _getActionLabel(String type) {
+    switch (type.toLowerCase().trim()) {
+      case 'chat':
+      case 'message':
+        return 'Open Chat';
+      case 'job':
+      case 'freight':
+      case 'booking':
+      case 'order':
+      case 'geofence':
+      case 'location':
+        return 'View Trip';
+      case 'earnings':
+      case 'payment':
+        return 'View Earnings';
+      default:
+        return 'View Details';
+    }
   }
 
   void _showClearAllConfirmationDialog(BuildContext context, DriverNotificationsController controller) {

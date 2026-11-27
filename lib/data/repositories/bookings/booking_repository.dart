@@ -185,16 +185,7 @@ class BookingRepository extends GetxController {
               })
               .whereType<BookingModel>()
               .where((b) {
-                final status = b.status.toLowerCase().trim();
-                final isNotEnded = status != 'delivered' && status != 'completed' && status != 'cancelled';
-                if (!isNotEnded) return false;
-
-                // Company & assigned tasks cannot be open/pending/unassigned
-                final isPendingOrAvailable = status == 'pending' ||
-                    status == 'available' ||
-                    status == 'open' ||
-                    status == 'unassigned';
-                if (isPendingOrAvailable) return false;
+                if (!b.isActiveStatus) return false;
 
                 if (isCompany) {
                   return isBookingAssignedToCompanyDriver(
@@ -309,6 +300,85 @@ class BookingRepository extends GetxController {
     return false;
   }
 
+  /// Checks whether the currently authenticated driver (individual, fleet owner, or company driver)
+  /// is currently assigned to the given booking.
+  bool isCurrentDriverAssignedToBooking(BookingModel booking) {
+    final isCompany = _storage.read('is_company_driver') == true;
+    final uid = AuthenticationRepository.instance.authUser?.uid ??
+        FirebaseAuth.instance.currentUser?.uid ??
+        '';
+
+    if (isCompany) {
+      if (booking.isOpenMarketplaceStatus) return false;
+      final companyDriverId = (_storage.read('company_driver_id') ?? '').toString();
+      final companyTruckId = (_storage.read('company_driver_truck_id') ?? '').toString();
+      final companyTruckPlate = (_storage.read('company_driver_truck_plate') ?? '').toString();
+      final companyDriverPhone = (_storage.read('company_driver_phone') ?? '').toString();
+      final currentBookingId = (_storage.read('company_driver_current_booking_id') ?? '').toString();
+
+      if (uid.isNotEmpty && (booking.driverId == uid || booking.assignedDriverId == uid)) {
+        return true;
+      }
+
+      return isBookingAssignedToCompanyDriver(
+        booking,
+        companyDriverId: companyDriverId,
+        companyTruckId: companyTruckId,
+        companyTruckPlate: companyTruckPlate,
+        companyDriverPhone: companyDriverPhone,
+        currentBookingId: currentBookingId,
+      );
+    }
+
+    if (uid.isEmpty) return false;
+    return booking.driverId == uid ||
+        booking.assignedDriverId == uid ||
+        booking.companyId == uid;
+  }
+
+  /// Resolves a booking from Firestore by document ID or bookingId, safely handling
+  /// permission-denied (e.g. released/reassigned bookings) by falling back to the
+  /// driver's private cancelled_trips history.
+  Future<BookingModel?> resolveBookingByTargetId(String targetId) async {
+    final cleanId = targetId.trim();
+    if (cleanId.isEmpty) return null;
+
+    // 1. Try direct global booking document lookup
+    try {
+      final doc = await _db.collection('bookings').doc(cleanId).get();
+      if (doc.exists && doc.data() != null) {
+        return BookingModel.fromSnapshot(doc);
+      }
+    } catch (_) {
+      // Permission denied (e.g. booking was released and taken by another driver) or unavailable
+    }
+
+    // 2. Fallback: look in the driver's private cancelled_trips subcollection
+    final uid = AuthenticationRepository.instance.authUser?.uid ??
+        FirebaseAuth.instance.currentUser?.uid ??
+        '';
+    if (uid.isNotEmpty) {
+      try {
+        final cancelledSnap = await _db
+            .collection('drivers')
+            .doc(uid)
+            .collection('cancelled_trips')
+            .get();
+        for (final doc in cancelledSnap.docs) {
+          final data = doc.data();
+          final bId = data['bookingId']?.toString().trim() ?? '';
+          if (doc.id == cleanId ||
+              doc.id.startsWith('cx_${cleanId}_') ||
+              bId == cleanId) {
+            return BookingModel.fromMap(data, doc.id);
+          }
+        }
+      } catch (_) {}
+    }
+
+    return null;
+  }
+
   /// Stream of cancelled/released tasks for the logged-in driver
   Stream<List<BookingModel>> getDriverCancelledBookingsStream() {
     final driverId = AuthenticationRepository.instance.authUser?.uid ?? Get.find<AuthenticationRepository>().authUser?.uid;
@@ -322,7 +392,12 @@ class BookingRepository extends GetxController {
         .map((snapshot) => snapshot.docs
             .map((doc) {
               try {
-                return BookingModel.fromMap(doc.data(), doc.id);
+                final booking = BookingModel.fromMap(doc.data(), doc.id);
+                // Any entry under drivers/{uid}/cancelled_trips is always a cancelled trip
+                if (booking.status.trim().isEmpty || !booking.status.toLowerCase().contains('cancel')) {
+                  booking.status = 'cancelled';
+                }
+                return booking;
               } catch (_) {
                 return null;
               }
