@@ -287,7 +287,7 @@ class DriverSettingsScreen extends StatelessWidget {
                 icon: Iconsax.info_circle,
                 iconColor: Colors.purple,
                 title: 'About Haujzo Pro Ecosystem',
-                subtitle: 'Driver & Carrier Edition v1.0.8+11 (Build 2026.12)',
+                subtitle: 'Driver & Carrier Edition v1.0.8+12 (Build 2026.12)',
                 trailing: const Icon(Iconsax.arrow_right_3, size: 14, color: Colors.grey),
                 onTap: () => Get.toNamed(AvailRoutes.aboutUs),
               ),
@@ -333,7 +333,7 @@ class DriverSettingsScreen extends StatelessWidget {
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    'v1.0.8+11 (Build 2026.12) • com.haujzopro.app',
+                    'v1.0.8+12 (Build 2026.12) • com.haujzopro.app',
                     style: TextStyle(fontSize: 10, color: Colors.grey.shade400),
                   ),
                 ],
