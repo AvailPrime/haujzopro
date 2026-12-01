@@ -2,7 +2,7 @@ name: truck_booking_drivers
 description: "A Driver App for Truck Booking and Freight Logistics."
 publish_to: 'none'
 
-version: 1.0.8+10
+version: 1.0.8+11
 
 environment:
   sdk: ^3.8.1
