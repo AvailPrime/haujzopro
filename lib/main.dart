@@ -39,15 +39,17 @@ Future<void> main() async {
         (defaultTargetPlatform == TargetPlatform.android ||
             defaultTargetPlatform == TargetPlatform.iOS)) {
       await FirebaseAppCheck.instance.activate(
-        androidProvider:
-            kReleaseMode ? AndroidProvider.playIntegrity : AndroidProvider.debug,
-        appleProvider:
-            kReleaseMode ? AppleProvider.appAttest : AppleProvider.debug,
+        providerAndroid: kReleaseMode
+            ? const AndroidPlayIntegrityProvider()
+            : const AndroidDebugProvider(),
+        providerApple: kReleaseMode
+            ? const AppleAppAttestWithDeviceCheckFallbackProvider()
+            : const AppleDebugProvider(),
       );
       appCheckActivated = true;
     } else if (kIsWeb && recaptchaSiteKey.isNotEmpty) {
       await FirebaseAppCheck.instance.activate(
-        webProvider: ReCaptchaEnterpriseProvider(recaptchaSiteKey),
+        providerWeb: ReCaptchaEnterpriseProvider(recaptchaSiteKey),
       );
       appCheckActivated = true;
     }

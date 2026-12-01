@@ -25,7 +25,7 @@ android {
     defaultConfig {
         applicationId = "com.haujzopro.app"
         resValue("string", "app_name", "Haujzo Pro")
-        minSdk = flutter.minSdkVersion
+        minSdk = maxOf(flutter.minSdkVersion, 24)
         targetSdk = 36
         versionCode = flutter.versionCode
         versionName = flutter.versionName
