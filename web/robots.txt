@@ -1,0 +1,22 @@
+# Haujzo Pro — Robots Exclusion Protocol
+# https://pro.haujzo.com
+
+User-agent: *
+Allow: /
+Allow: /privacy-policy.html
+Allow: /terms-of-service.html
+Allow: /account-deletion.html
+
+# Prevent crawling of authenticated app views and transient routes
+Disallow: /splash
+Disallow: /driver-navigation-menu
+Disallow: /active-jobs
+Disallow: /earnings
+Disallow: /profile
+Disallow: /settings
+Disallow: /payment-methods
+Disallow: /add-new-payment
+Disallow: /verification
+Disallow: /no-network
+
+Sitemap: https://pro.haujzo.com/sitemap.xml

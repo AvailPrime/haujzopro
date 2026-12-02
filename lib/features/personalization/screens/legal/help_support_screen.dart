@@ -389,7 +389,17 @@ class HelpSupportScreen extends StatelessWidget {
                     leading: _iconCircle(Iconsax.sms, Colors.blue),
                     title: const Text('Email Driver Operations', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13.5)),
                     subtitle: Text('${cfg.supportEmail} • Appeals, disputes & claims', style: const TextStyle(fontSize: 11.5, color: Colors.grey)),
-                    trailing: const Icon(Iconsax.arrow_right_3, size: 16, color: Colors.grey),
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        IconButton(
+                          tooltip: 'Copy email',
+                          icon: const Icon(Iconsax.copy, size: 18, color: Colors.grey),
+                          onPressed: supportRepo.copySupportEmail,
+                        ),
+                        const Icon(Iconsax.arrow_right_3, size: 16, color: Colors.grey),
+                      ],
+                    ),
                     onTap: () => supportRepo.emailSupport(subject: 'Haujzo Pro Driver Support Request'),
                   ),
                   const Divider(),

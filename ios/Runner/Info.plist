@@ -68,6 +68,8 @@
 		<string>mailto</string>
 		<string>https</string>
 		<string>whatsapp</string>
+		<string>waze</string>
+		<string>comgooglemaps</string>
 	</array>
 </dict>
 </plist>
