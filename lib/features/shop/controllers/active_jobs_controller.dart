@@ -1100,6 +1100,12 @@ class ActiveJobsController extends GetxController {
 
     _positionSubscription?.cancel();
     _positionSubscription = Geolocator.getPositionStream(locationSettings: locationSettings).listen((Position position) async {
+      // Anti-fraud: ignore spoofed/mocked GPS coordinates on mobile devices
+      if (!kIsWeb && position.isMocked) {
+        debugPrint('[ACTIVE JOBS GPS] Ignored mocked GPS reading');
+        return;
+      }
+
       // Ignore noisy/unreliable GPS readings (> 45m horizontal inaccuracy) that cause sudden route jumps
       if (position.accuracy > 45 && driverLocation.value != null) {
         return;
@@ -2383,6 +2389,7 @@ class ActiveJobsController extends GetxController {
 
     _activeSubscription = FirebaseFirestore.instance
         .collection('bookings')
+        .where('assignedDriverId', isEqualTo: companyDriverId)
         .snapshots()
         .listen(
       (snapshot) {
@@ -2548,23 +2555,44 @@ class ActiveJobsController extends GetxController {
       return false;
     }
 
-    // 2. Obtain fresh high-accuracy driver location with fallback
+    // 2. Obtain fresh high-accuracy driver location with anti-spoofing check
     LatLng? currentPos = driverLocation.value;
+    bool isMockLocationDetected = false;
     try {
       final pos = await Geolocator.getCurrentPosition(
         desiredAccuracy: LocationAccuracy.high,
         timeLimit: const Duration(seconds: 4),
       );
-      currentPos = LatLng(pos.latitude, pos.longitude);
-      driverLocation.value = currentPos;
+      if (!kIsWeb && pos.isMocked) {
+        isMockLocationDetected = true;
+      } else {
+        currentPos = LatLng(pos.latitude, pos.longitude);
+        driverLocation.value = currentPos;
+      }
     } catch (_) {
       try {
         final lastPos = await Geolocator.getLastKnownPosition();
         if (lastPos != null) {
-          currentPos = LatLng(lastPos.latitude, lastPos.longitude);
-          driverLocation.value = currentPos;
+          if (!kIsWeb && lastPos.isMocked) {
+            isMockLocationDetected = true;
+          } else {
+            currentPos = LatLng(lastPos.latitude, lastPos.longitude);
+            driverLocation.value = currentPos;
+          }
         }
       } catch (_) {}
+    }
+
+    if (isMockLocationDetected) {
+      Get.snackbar(
+        'Mock Location Detected',
+        'Fake GPS or mock location apps are not permitted. Please disable mock locations in your device settings to verify arrival.',
+        snackPosition: SnackPosition.BOTTOM,
+        backgroundColor: Colors.red.shade900,
+        colorText: Colors.white,
+        duration: const Duration(seconds: 5),
+      );
+      return false;
     }
 
     if (currentPos == null) {

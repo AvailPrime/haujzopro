@@ -56,7 +56,6 @@ class _DiditWebViewScreenState extends State<DiditWebViewScreen> {
     webViewController = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
       ..setBackgroundColor(Colors.white)
-      ..setUserAgent('Mozilla/5.0 (Linux; Android 14; Pixel 8 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.6261.105 Mobile Safari/537.36')
       ..setNavigationDelegate(
         NavigationDelegate(
           onPageStarted: (String url) {
@@ -83,6 +82,9 @@ class _DiditWebViewScreenState extends State<DiditWebViewScreen> {
 
     // 3. Configure Android platform specific permission handlers for WebRTC camera stream, console logging, & file selector
     if (webViewController.platform is AndroidWebViewController) {
+      webViewController.setUserAgent(
+        'Mozilla/5.0 (Linux; Android 14; Pixel 8 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.6261.105 Mobile Safari/537.36',
+      );
       AndroidWebViewController.enableDebugging(true);
       final androidController = webViewController.platform as AndroidWebViewController;
       androidController.setOnPlatformPermissionRequest((request) {
@@ -173,14 +175,17 @@ class _DiditWebViewScreenState extends State<DiditWebViewScreen> {
         showBackgroundColor: true,
         backArrowColor: Colors.white,
       ),
-      body: Stack(
-        children: [
-          WebViewWidget(controller: webViewController),
-          if (isLoading)
-            const Center(
-              child: CircularProgressIndicator(color: AvailColors.primary),
-            ),
-        ],
+      body: SafeArea(
+        top: false,
+        child: Stack(
+          children: [
+            WebViewWidget(controller: webViewController),
+            if (isLoading)
+              const Center(
+                child: CircularProgressIndicator(color: AvailColors.primary),
+              ),
+          ],
+        ),
       ),
     );
   }

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
+import '../../../commons/widgets/loader/loaders.dart';
 import '../../../data/repositories/authentication/authentication_repository.dart';
 import '../models/driver_model.dart';
 import '../../personalization/screens/verification/didit_verification_screen.dart';
@@ -71,50 +72,61 @@ class SignupController extends GetxController {
 
       isLoading.value = true;
       final authRepo = Get.find<AuthenticationRepository>();
-      final userCred = await authRepo.registerWithEmailAndPassword(email.text.trim(), password.text.trim());
+      authRepo.isSigningUp = true;
+      try {
+        final userCred = await authRepo.registerWithEmailAndPassword(email.text.trim(), password.text.trim());
 
-      final isBusiness = accountType.value == 'business';
+        final isBusiness = accountType.value == 'business';
 
-      final newDriver = DriverModel(
-        id: userCred.user!.uid,
-        firstName: firstName.text.trim(),
-        lastName: lastName.text.trim(),
-        email: email.text.trim(),
-        phoneNumber: phone.text.trim(),
-        vehicleType: isBusiness ? 'fleet' : selectedVehicleType.value,
-        licensePlate: isBusiness ? '' : licensePlate.text.trim(),
-        licenseNumber: isBusiness ? '' : licenseNumber.text.trim(),
-        vehicleModel: isBusiness ? '' : vehicleModel.text.trim(),
-        status: 'offline',
-        accountType: accountType.value,
-        companyName: isBusiness ? companyName.text.trim() : '',
-        registrationNumber: isBusiness ? registrationNumber.text.trim() : '',
-        businessAddress: isBusiness ? businessAddress.text.trim() : '',
-        verificationStatus: 'unverified',
-        verificationType: isBusiness ? 'kyb' : 'kyc',
-        diditStatus: 'Not Started',
-        diditVerified: false,
-      );
+        final newDriver = DriverModel(
+          id: userCred.user!.uid,
+          firstName: firstName.text.trim(),
+          lastName: lastName.text.trim(),
+          email: email.text.trim(),
+          phoneNumber: phone.text.trim(),
+          vehicleType: isBusiness ? 'fleet' : selectedVehicleType.value,
+          licensePlate: isBusiness ? '' : licensePlate.text.trim(),
+          licenseNumber: isBusiness ? '' : licenseNumber.text.trim(),
+          vehicleModel: isBusiness ? '' : vehicleModel.text.trim(),
+          status: 'offline',
+          accountType: accountType.value,
+          companyName: isBusiness ? companyName.text.trim() : '',
+          registrationNumber: isBusiness ? registrationNumber.text.trim() : '',
+          businessAddress: isBusiness ? businessAddress.text.trim() : '',
+          verificationStatus: 'unverified',
+          verificationType: isBusiness ? 'kyb' : 'kyc',
+          diditStatus: 'Not Started',
+          diditVerified: false,
+        );
 
-      await authRepo.saveDriverRecord(newDriver);
+        await authRepo.saveDriverRecord(newDriver);
 
-      isLoading.value = false;
+        isLoading.value = false;
 
-      Get.snackbar(
-        'Registration Successful',
-        isBusiness
-            ? 'Company Fleet profile created! Please complete DIDIT KYB verification.'
-            : 'Driver profile created! Please complete DIDIT KYC verification.',
-        snackPosition: SnackPosition.BOTTOM,
-        backgroundColor: Colors.green,
-        colorText: Colors.white,
-        duration: const Duration(seconds: 4),
-      );
+        Get.snackbar(
+          'Registration Successful',
+          isBusiness
+              ? 'Company Fleet profile created! Please complete DIDIT KYB verification.'
+              : 'Driver profile created! Please complete DIDIT KYC verification.',
+          snackPosition: SnackPosition.BOTTOM,
+          backgroundColor: Colors.green,
+          colorText: Colors.white,
+          duration: const Duration(seconds: 4),
+        );
 
-      Get.offAll(() => const DiditVerificationScreen());
+        Get.offAll(() => const DiditVerificationScreen());
+      } finally {
+        authRepo.isSigningUp = false;
+      }
     } catch (e) {
       isLoading.value = false;
-      Get.snackbar('Registration Failed', e.toString(), snackPosition: SnackPosition.BOTTOM);
+      AvailLoaders.errorSnackBar(
+        title: 'Registration Failed',
+        message: AuthenticationRepository.mapAuthError(
+          e,
+          fallback: 'Unable to create your account right now. Please try again.',
+        ),
+      );
     }
   }
 }

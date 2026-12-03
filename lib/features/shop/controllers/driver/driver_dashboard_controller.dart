@@ -1463,8 +1463,8 @@ class DriverDashboardController extends GetxController {
             ],
           ),
           content: const Text(
-            'Haujzo Pro collects precise and background location data to enable real-time freight matching, continuous shipper shipment tracking, turn-by-turn navigation, and geofence arrival verification even when the app is closed or not in use while you are online or on an active trip.\n\n'
-            'Location streaming stops once you go offline with no active trips.',
+            'Haujzo Pro uses your precise location while you use the app to match you with nearby freight jobs, provide turn-by-turn route navigation, verify arrival at pickup and drop-off terminals, and share live delivery progress with shippers during active trips.\n\n'
+            'Location sharing stops once you go offline with no active trips.',
             style: TextStyle(fontSize: 13, height: 1.45),
           ),
           actions: [
@@ -1738,21 +1738,44 @@ class DriverDashboardController extends GetxController {
       return;
     }
 
-    // 2. Fetch fresh high-accuracy GPS position
+    // 2. Fetch fresh high-accuracy GPS position with anti-spoofing check
     Position? freshPosition;
+    bool isMockLocationDetected = false;
     try {
       freshPosition = await Geolocator.getCurrentPosition(
         desiredAccuracy: LocationAccuracy.high,
         timeLimit: const Duration(seconds: 4),
       );
-      currentPosition.value = LatLng(freshPosition.latitude, freshPosition.longitude);
+      if (!kIsWeb && freshPosition.isMocked) {
+        isMockLocationDetected = true;
+        freshPosition = null;
+      } else {
+        currentPosition.value = LatLng(freshPosition.latitude, freshPosition.longitude);
+      }
     } catch (_) {
       try {
         freshPosition = await Geolocator.getLastKnownPosition();
         if (freshPosition != null) {
-          currentPosition.value = LatLng(freshPosition.latitude, freshPosition.longitude);
+          if (!kIsWeb && freshPosition.isMocked) {
+            isMockLocationDetected = true;
+            freshPosition = null;
+          } else {
+            currentPosition.value = LatLng(freshPosition.latitude, freshPosition.longitude);
+          }
         }
       } catch (_) {}
+    }
+
+    if (isMockLocationDetected) {
+      Get.snackbar(
+        'Mock Location Detected',
+        'Fake GPS or mock location apps are not permitted. Please disable mock locations in your device settings to verify arrival.',
+        snackPosition: SnackPosition.BOTTOM,
+        backgroundColor: Colors.red.shade900,
+        colorText: Colors.white,
+        duration: const Duration(seconds: 5),
+      );
+      return;
     }
 
     if (freshPosition == null) {
@@ -3650,6 +3673,12 @@ class DriverDashboardController extends GetxController {
 
     positionStream?.cancel();
     positionStream = Geolocator.getPositionStream(locationSettings: locationSettings).listen((Position position) async {
+      // Anti-fraud: ignore spoofed/mocked GPS coordinates on mobile devices
+      if (!kIsWeb && position.isMocked) {
+        debugPrint('[DASHBOARD GPS] Ignored mocked GPS reading');
+        return;
+      }
+
       final oldPos = currentPosition.value;
       final newPos = LatLng(position.latitude, position.longitude);
 

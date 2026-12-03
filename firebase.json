@@ -15,6 +15,9 @@
     "rules": "firestore.rules",
     "indexes": "firestore.indexes.json"
   },
+  "database": {
+    "rules": "database.rules.json"
+  },
   "hosting": {
     "site": "pro-haujzo",
     "public": "build/web",

@@ -4,7 +4,6 @@ import 'package:get/get.dart';
 import 'package:get_storage/get_storage.dart';
 import 'package:iconsax/iconsax.dart';
 import '../../../../data/repositories/authentication/authentication_repository.dart';
-import '../../../../utils/constants/colors.dart';
 import '../../../../utils/formatters/formatter.dart';
 import '../../../shop/controllers/active_jobs_controller.dart';
 import '../../../shop/controllers/driver_earnings_controller.dart';
@@ -18,25 +17,14 @@ class AccountDeletionScreen extends StatefulWidget {
 
 class _AccountDeletionScreenState extends State<AccountDeletionScreen> {
   final _storage = GetStorage();
-  final _noteController = TextEditingController();
   final _passwordController = TextEditingController();
 
-  String _selectedReason = 'No longer operating on Haujzo Pro';
   bool _understoodRetention = false;
   bool _isDeleting = false;
   bool _obscurePassword = true;
 
-  final List<String> _reasons = const [
-    'No longer operating on Haujzo Pro',
-    'Switching to a Corporate Fleet Carrier account',
-    'Privacy or data telematics concerns',
-    'Technical or dispatch experience issues',
-    'Other reason',
-  ];
-
   @override
   void dispose() {
-    _noteController.dispose();
     _passwordController.dispose();
     super.dispose();
   }
@@ -59,6 +47,12 @@ class _AccountDeletionScreenState extends State<AccountDeletionScreen> {
 
   bool get _hasBlockingObligations =>
       _isCompanyDriver || _commissionOwed > 0.005 || _activeJobsCount > 0;
+
+  bool get _hasPasswordProvider {
+    final user = AuthenticationRepository.instance.authUser ?? FirebaseAuth.instance.currentUser;
+    if (user == null) return false;
+    return user.providerData.any((p) => p.providerId == 'password');
+  }
 
   Future<void> _confirmAndDeleteAccount() async {
     if (!_understoodRetention) {
@@ -83,6 +77,13 @@ class _AccountDeletionScreenState extends State<AccountDeletionScreen> {
       return;
     }
 
+    if (_hasPasswordProvider) {
+      final password = await _showConfirmDeleteWithPasswordDialog();
+      if (password == null || password.isEmpty || !mounted) return;
+      await _executeDeletion(password: password);
+      return;
+    }
+
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -100,7 +101,7 @@ class _AccountDeletionScreenState extends State<AccountDeletionScreen> {
           ],
         ),
         content: const Text(
-          'Your Haujzo Pro account, profile details, saved payout wallets, and fleet records will be permanently deleted right away.\n\n'
+          'Your Haujzo Pro sign-in credentials, profile photo, saved payout wallets, push tokens, and live GPS tracking will be permanently deleted right away. Required compliance and transaction ledger records remain archived per law.\n\n'
           'This action is immediate and cannot be undone.',
           style: TextStyle(fontSize: 13, height: 1.45),
         ),
@@ -132,13 +133,11 @@ class _AccountDeletionScreenState extends State<AccountDeletionScreen> {
     try {
       await AuthenticationRepository.instance.deleteAccount(
         password: password,
-        reason: _selectedReason,
-        notes: _noteController.text.trim(),
       );
 
       Get.snackbar(
         'Account Deleted',
-        'Your Haujzo Pro account and personal data have been permanently deleted.',
+        'Your Haujzo Pro account has been permanently deleted.',
         snackPosition: SnackPosition.BOTTOM,
         backgroundColor: Colors.green.shade800,
         colorText: Colors.white,
@@ -148,13 +147,26 @@ class _AccountDeletionScreenState extends State<AccountDeletionScreen> {
       if (e.code == 'requires-recent-login') {
         if (mounted) {
           setState(() => _isDeleting = false);
-          await _promptPasswordForReauth();
+          final retryPassword = await _showConfirmDeleteWithPasswordDialog();
+          if (retryPassword != null && retryPassword.isNotEmpty && mounted) {
+            await _executeDeletion(password: retryPassword);
+          }
         }
         return;
       }
+
+      String errorMessage;
+      if (e.code == 'wrong-password' || e.code == 'invalid-credential') {
+        errorMessage = 'Incorrect password. Your account was not deleted. Please try again.';
+      } else if (e.code == 'too-many-requests') {
+        errorMessage = 'Too many failed attempts. Please wait a moment and try again.';
+      } else {
+        errorMessage = e.message ?? 'Could not complete account deletion (${e.code}).';
+      }
+
       Get.snackbar(
         'Deletion Failed',
-        e.message ?? 'Could not complete account deletion (${e.code}).',
+        errorMessage,
         snackPosition: SnackPosition.BOTTOM,
         backgroundColor: Colors.red.shade800,
         colorText: Colors.white,
@@ -174,25 +186,27 @@ class _AccountDeletionScreenState extends State<AccountDeletionScreen> {
     }
   }
 
-  Future<void> _promptPasswordForReauth() async {
+  Future<String?> _showConfirmDeleteWithPasswordDialog() async {
     _passwordController.clear();
+    _obscurePassword = true;
+    String? validationError;
     final email = AuthenticationRepository.instance.authUser?.email ??
         FirebaseAuth.instance.currentUser?.email ??
         '';
 
-    final password = await showDialog<String>(
+    return showDialog<String>(
       context: context,
       barrierDismissible: false,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) => AlertDialog(
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-          title: const Row(
+          title: Row(
             children: [
-              Icon(Iconsax.lock, color: AvailColors.primary, size: 22),
-              SizedBox(width: 10),
-              Expanded(
+              Icon(Iconsax.warning_2, color: Colors.red.shade800, size: 24),
+              const SizedBox(width: 10),
+              const Expanded(
                 child: Text(
-                  'Confirm Your Password',
+                  'Confirm Permanent Deletion',
                   style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
                 ),
               ),
@@ -203,16 +217,27 @@ class _AccountDeletionScreenState extends State<AccountDeletionScreen> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                'For your security, please enter your password${email.isNotEmpty ? " for $email" : ""} to permanently delete your account right now.',
-                style: const TextStyle(fontSize: 12.5, height: 1.4),
+                'Your Haujzo Pro sign-in credentials, profile photo, saved payout wallets, push tokens, and live GPS tracking will be permanently deleted right away. Required compliance and transaction ledger records remain archived per law.',
+                style: const TextStyle(fontSize: 12.5, height: 1.45),
               ),
-              const SizedBox(height: 14),
+              const SizedBox(height: 12),
+              Text(
+                'Enter your password${email.isNotEmpty ? " for $email" : ""} to verify your identity and permanently delete your account:',
+                style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, height: 1.4),
+              ),
+              const SizedBox(height: 12),
               TextField(
                 controller: _passwordController,
                 obscureText: _obscurePassword,
                 autofocus: true,
+                onChanged: (_) {
+                  if (validationError != null) {
+                    setDialogState(() => validationError = null);
+                  }
+                },
                 decoration: InputDecoration(
                   labelText: 'Account Password',
+                  errorText: validationError,
                   prefixIcon: const Icon(Iconsax.key, size: 18),
                   suffixIcon: IconButton(
                     icon: Icon(_obscurePassword ? Iconsax.eye_slash : Iconsax.eye, size: 18),
@@ -226,17 +251,20 @@ class _AccountDeletionScreenState extends State<AccountDeletionScreen> {
           actions: [
             TextButton(
               onPressed: () => Navigator.of(ctx).pop(null),
-              child: const Text('Cancel', style: TextStyle(color: Colors.grey)),
+              child: const Text('Cancel', style: TextStyle(color: Colors.grey, fontWeight: FontWeight.bold)),
             ),
             ElevatedButton(
               onPressed: () {
                 final pwd = _passwordController.text;
-                if (pwd.isEmpty) return;
+                if (pwd.isEmpty) {
+                  setDialogState(() => validationError = 'Please enter your account password');
+                  return;
+                }
                 Navigator.of(ctx).pop(pwd);
               },
               style: ElevatedButton.styleFrom(backgroundColor: Colors.red.shade800),
               child: const Text(
-                'Confirm & Delete',
+                'Delete Permanently',
                 style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
               ),
             ),
@@ -244,10 +272,6 @@ class _AccountDeletionScreenState extends State<AccountDeletionScreen> {
         ),
       ),
     );
-
-    if (password != null && password.isNotEmpty && mounted) {
-      await _executeDeletion(password: password);
-    }
   }
 
   @override
@@ -311,7 +335,7 @@ class _AccountDeletionScreenState extends State<AccountDeletionScreen> {
                 ),
                 const SizedBox(height: 8),
                 Text(
-                  'Deleting your account immediately removes your Haujzo Pro login, driver profile, saved payout wallets, and vehicle details. This action is permanent and cannot be undone.',
+                  'Deleting your account immediately removes your Haujzo Pro sign-in credentials, profile photo, saved payout wallets, push tokens, and live GPS tracking. Required compliance and transaction records remain archived per law. This action is permanent and cannot be undone.',
                   style: TextStyle(
                     fontSize: 12.5,
                     color: dark ? Colors.red.shade200 : Colors.red.shade900,
@@ -403,76 +427,23 @@ class _AccountDeletionScreenState extends State<AccountDeletionScreen> {
 
           const SizedBox(height: 16),
 
-          // Reason & Notes
+          // Permanent Deletion Confirmation Checkbox
           Container(
-            padding: const EdgeInsets.all(16),
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
             decoration: _cardDecoration(dark),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Reason for Leaving (Optional)',
-                  style: TextStyle(
-                    fontWeight: FontWeight.bold,
-                    fontSize: 14,
-                    color: dark ? Colors.white : Colors.black87,
-                  ),
+            child: CheckboxListTile(
+              contentPadding: EdgeInsets.zero,
+              value: _understoodRetention,
+              activeColor: Colors.red.shade700,
+              onChanged: (v) => setState(() => _understoodRetention = v ?? false),
+              title: Text(
+                'I understand that my account and personal profile data will be permanently deleted right away and cannot be recovered.',
+                style: TextStyle(
+                  fontSize: 12,
+                  height: 1.4,
+                  color: dark ? Colors.grey.shade300 : Colors.black87,
                 ),
-                const SizedBox(height: 10),
-                ..._reasons.map((r) {
-                  final sel = _selectedReason == r;
-                  return InkWell(
-                    onTap: () => setState(() => _selectedReason = r),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 6),
-                      child: Row(
-                        children: [
-                          Icon(
-                            sel ? Icons.radio_button_checked : Icons.radio_button_off,
-                            size: 18,
-                            color: sel ? AvailColors.primary : Colors.grey,
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: Text(
-                              r,
-                              style: TextStyle(
-                                fontSize: 12.5,
-                                fontWeight: sel ? FontWeight.bold : FontWeight.normal,
-                                color: dark ? Colors.white : Colors.black87,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  );
-                }),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: _noteController,
-                  maxLines: 2,
-                  decoration: InputDecoration(
-                    labelText: 'Additional feedback (optional)',
-                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-                  ),
-                ),
-                const SizedBox(height: 12),
-                CheckboxListTile(
-                  contentPadding: EdgeInsets.zero,
-                  value: _understoodRetention,
-                  activeColor: Colors.red.shade700,
-                  onChanged: (v) => setState(() => _understoodRetention = v ?? false),
-                  title: Text(
-                    'I understand that my account and personal profile data will be permanently deleted right away and cannot be recovered.',
-                    style: TextStyle(
-                      fontSize: 11.5,
-                      height: 1.35,
-                      color: dark ? Colors.grey.shade300 : Colors.black87,
-                    ),
-                  ),
-                ),
-              ],
+              ),
             ),
           ),
 

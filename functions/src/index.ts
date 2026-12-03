@@ -3,23 +3,292 @@ import { setGlobalOptions } from "firebase-functions/v2";
 import * as logger from "firebase-functions/logger";
 import * as crypto from "crypto";
 
-import * as admin from "firebase-admin";
-
-if (admin.apps.length === 0) {
-  admin.initializeApp();
-}
-
 setGlobalOptions({ maxInstances: 10 });
 
+let adminModule: typeof import("firebase-admin") | null = null;
+let defaultApp: any = null;
+
 function getAdmin() {
+  if (!adminModule) {
+    // Lazy-load firebase-admin so Firebase CLI discovery completes fast without hitting the 10s timeout
+    adminModule = require("firebase-admin") as typeof import("firebase-admin");
+  }
+  if (!defaultApp) {
+    try {
+      defaultApp = adminModule.app();
+    } catch {
+      defaultApp = adminModule.initializeApp();
+    }
+  }
   return {
-    db: admin.firestore(),
-    messaging: admin.messaging(),
-    FieldValue: admin.firestore.FieldValue,
+    db: adminModule.firestore(defaultApp),
+    auth: adminModule.auth(defaultApp),
+    messaging: adminModule.messaging(defaultApp),
+    FieldValue: adminModule.firestore.FieldValue,
   };
 }
 
 const SETTINGS_DOC_PATH = "Settings/GLOBAL_SETTINGS";
+const DEFAULT_DIDIT_KYC_URL = "https://verify.didit.me/u/feF_OTZ5Qum4aKXGsawKIw";
+const DEFAULT_DIDIT_KYB_URL = "https://verify.didit.me/u/J3SsDesfQUaE2Ufnr8-azQ";
+const DEFAULT_DIDIT_KYC_WORKFLOW_ID = "7de17f39-3679-42e9-b868-a5c6b1ac0a23";
+const DEFAULT_DIDIT_KYB_WORKFLOW_ID = "2774ac0d-eb1f-4146-84d9-47e7afcf9acd";
+
+// ================= SECURITY HELPERS =================
+function requireAuth(request: any): string {
+  const uid = request?.auth?.uid;
+  if (!uid || typeof uid !== "string" || !uid.trim()) {
+    throw new HttpsError("unauthenticated", "Authentication is required to perform this action.");
+  }
+  return uid.trim();
+}
+
+function validatePositiveAmount(rawAmount: any): number {
+  const amount = Number(rawAmount);
+  if (!Number.isFinite(amount) || amount <= 0 || amount > 1000000) {
+    throw new HttpsError("invalid-argument", "Invalid payment amount.");
+  }
+  return amount;
+}
+
+function hashIdentityValue(namespace: string, rawValue: string): string {
+  const normalized = rawValue.trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
+  return crypto
+    .createHash("sha256")
+    .update(`haujzo_id_v1:${namespace}:${normalized}`, "utf8")
+    .digest("hex");
+}
+
+function createScryptPinHash(pin: string): string {
+  const salt = crypto.randomBytes(16).toString("hex");
+  const derived = crypto.scryptSync(pin, salt, 32).toString("hex");
+  return `scrypt:${salt}:${derived}`;
+}
+
+function verifyStoredPin(inputPin: string, storedHash: string, storedPlaintext: string): { valid: boolean; needsUpgrade: boolean } {
+  const normalizedInput = inputPin.trim();
+  if (!normalizedInput) return { valid: false, needsUpgrade: false };
+
+  if (storedHash && storedHash.startsWith("scrypt:")) {
+    const parts = storedHash.split(":");
+    if (parts.length === 3) {
+      const salt = parts[1];
+      const expectedHex = parts[2];
+      const derivedHex = crypto.scryptSync(normalizedInput, salt, 32).toString("hex");
+      const a = Buffer.from(derivedHex, "hex");
+      const b = Buffer.from(expectedHex, "hex");
+      if (a.length === b.length && crypto.timingSafeEqual(a, b)) {
+        return { valid: true, needsUpgrade: false };
+      }
+      return { valid: false, needsUpgrade: false };
+    }
+  }
+
+  if (storedPlaintext) {
+    const a = Buffer.from(normalizedInput, "utf8");
+    const b = Buffer.from(storedPlaintext.trim(), "utf8");
+    if (a.length === b.length && crypto.timingSafeEqual(a, b)) {
+      return { valid: true, needsUpgrade: true };
+    }
+  }
+
+  return { valid: false, needsUpgrade: false };
+}
+
+async function getDiditApiConfig(): Promise<{
+  apiKey: string;
+  kycUrl: string;
+  kybUrl: string;
+  kycWorkflowId: string;
+  kybWorkflowId: string;
+}> {
+  const { db } = getAdmin();
+  let apiKey = (process.env.DIDIT_API_KEY || "").trim();
+  let kycUrl = DEFAULT_DIDIT_KYC_URL;
+  let kybUrl = DEFAULT_DIDIT_KYB_URL;
+  let kycWorkflowId = DEFAULT_DIDIT_KYC_WORKFLOW_ID;
+  let kybWorkflowId = DEFAULT_DIDIT_KYB_WORKFLOW_ID;
+
+  const candidatePaths = [
+    "Settings/didit_settings",
+    "app_settings/didit_settings",
+    SETTINGS_DOC_PATH,
+  ];
+
+  for (const path of candidatePaths) {
+    try {
+      const snap = await db.doc(path).get();
+      if (!snap.exists) continue;
+      const data = snap.data() || {};
+      if (!apiKey && data.diditApiKey && String(data.diditApiKey).trim() && data.diditApiKey !== "YOUR_DIDIT_API_KEY") {
+        apiKey = String(data.diditApiKey).trim();
+      }
+      if (data.diditKycUrl && String(data.diditKycUrl).trim()) {
+        kycUrl = String(data.diditKycUrl).trim();
+      }
+      if (data.diditKybUrl && String(data.diditKybUrl).trim()) {
+        kybUrl = String(data.diditKybUrl).trim();
+      }
+      if (data.diditKycWorkflowId && String(data.diditKycWorkflowId).trim()) {
+        kycWorkflowId = String(data.diditKycWorkflowId).trim();
+      }
+      if (data.diditKybWorkflowId && String(data.diditKybWorkflowId).trim()) {
+        kybWorkflowId = String(data.diditKybWorkflowId).trim();
+      }
+    } catch (_) {}
+  }
+
+  return { apiKey, kycUrl, kybUrl, kycWorkflowId, kybWorkflowId };
+}
+
+/**
+ * Anti-fraud identity deduplication & ban/debt evasion check.
+ * Stores privacy-preserving SHA-256 hashes of verified national IDs, commercial licenses,
+ * and business registration/TIN numbers in server-only `verified_identities`.
+ * Flags the account for strict admin review if the same identity was already linked to another UID.
+ */
+async function recordAndCheckVerifiedIdentity(params: {
+  uid: string;
+  decision?: any;
+  currentData?: Record<string, any>;
+  updates: Record<string, any>;
+}): Promise<{ flagged: boolean; reason: string; linkedUids: string[] }> {
+  const { db, FieldValue } = getAdmin();
+  const { uid, decision, currentData = {}, updates } = params;
+
+  const identifiers: Array<{ type: string; value: string }> = [];
+
+  // 1. Government ID document numbers from Didit decision
+  if (Array.isArray(decision?.id_verifications)) {
+    for (const item of decision.id_verifications) {
+      const docNum = (item?.document_number || item?.personal_number || "").toString().trim();
+      if (docNum.length >= 5) {
+        identifiers.push({ type: "gov_id", value: docNum });
+      }
+    }
+  }
+
+  // 2. Fallback from profile KYC fields
+  const profileIdDoc = (currentData.idDocumentNumber || updates.idDocumentNumber || "").toString().trim();
+  if (profileIdDoc.length >= 5) {
+    identifiers.push({ type: "gov_id", value: profileIdDoc });
+  }
+
+  // 3. Commercial driving license number
+  const licenseNum = (currentData.licenseNumber || updates.licenseNumber || "").toString().trim();
+  if (licenseNum.length >= 5) {
+    identifiers.push({ type: "cdl", value: licenseNum });
+  }
+
+  // 4. KYB business registration / TIN numbers
+  const regNum = (
+    updates.businessRegistrationNumber ||
+    currentData.businessRegistrationNumber ||
+    currentData.registrationNumber ||
+    ""
+  ).toString().trim();
+  if (regNum.length >= 5) {
+    identifiers.push({ type: "biz_reg", value: regNum });
+  }
+
+  const taxNum = (updates.taxNumber || currentData.taxNumber || "").toString().trim();
+  if (taxNum.length >= 5) {
+    identifiers.push({ type: "biz_tax", value: taxNum });
+  }
+
+  if (identifiers.length === 0) {
+    return { flagged: false, reason: "", linkedUids: [] };
+  }
+
+  // Deduplicate hashes within this call
+  const uniqueHashes = new Map<string, string>();
+  for (const item of identifiers) {
+    const hash = hashIdentityValue(item.type, item.value);
+    uniqueHashes.set(`${item.type}_${hash}`, item.type);
+  }
+
+  const linkedUids = new Set<string>();
+  const matchedTypes = new Set<string>();
+  let hasRiskyPriorAccount = false;
+  const riskNotes: string[] = [];
+
+  for (const [docKey, idType] of uniqueHashes.entries()) {
+    const idRef = db.collection("verified_identities").doc(docKey);
+    const idSnap = await idRef.get();
+    const existingUids: string[] = idSnap.exists && Array.isArray(idSnap.data()?.uids)
+      ? idSnap.data()!.uids.map((u: any) => String(u))
+      : [];
+
+    const otherUids = existingUids.filter((other) => other && other !== uid);
+    if (otherUids.length > 0) {
+      matchedTypes.add(idType);
+      for (const otherUid of otherUids) {
+        linkedUids.add(otherUid);
+        try {
+          const otherSnap = await db.collection("drivers").doc(otherUid).get();
+          const otherData = otherSnap.exists ? otherSnap.data() || {} : {};
+          const otherStatus = String(otherData.status || "").toLowerCase();
+          const otherOwed = Number(otherData.commissionOwed || 0);
+          if (otherStatus === "suspended" || otherStatus === "blocked" || otherStatus === "disabled") {
+            hasRiskyPriorAccount = true;
+            riskNotes.push(`Prior account ${otherUid} is ${otherStatus}`);
+          } else if (otherOwed > 0.005) {
+            hasRiskyPriorAccount = true;
+            riskNotes.push(`Prior account ${otherUid} has unsettled commission (${otherOwed.toFixed(2)})`);
+          } else if (otherData.deletionRequested === true) {
+            riskNotes.push(`Prior account ${otherUid} was previously deleted`);
+          }
+        } catch (_) {}
+      }
+    }
+
+    const updatedUids = Array.from(new Set([...existingUids, uid]));
+    await idRef.set(
+      {
+        type: idType,
+        uids: updatedUids,
+        lastSeenUid: uid,
+        updatedAt: FieldValue.serverTimestamp(),
+        ...(idSnap.exists ? {} : { createdAt: FieldValue.serverTimestamp() }),
+      },
+      { merge: true }
+    );
+  }
+
+  if (linkedUids.size === 0) {
+    return { flagged: false, reason: "", linkedUids: [] };
+  }
+
+  const linkedList = Array.from(linkedUids);
+  const typeSummary = Array.from(matchedTypes).join(", ");
+  const reason = hasRiskyPriorAccount
+    ? `Duplicate verified identity (${typeSummary}) matched flagged/unsettled prior account(s): ${riskNotes.join("; ")}`
+    : `Duplicate verified identity (${typeSummary}) previously linked to account(s): ${linkedList.join(", ")}`;
+
+  updates.fraudFlag = true;
+  updates.fraudFlagReason = reason;
+  updates.fraudLinkedUids = linkedList;
+  updates.adminApprovalStatus = "pending";
+  updates.adminApproved = false;
+
+  try {
+    await db.collection("fraud_alerts").add({
+      uid,
+      alertType: hasRiskyPriorAccount ? "ban_or_debt_evasion_suspected" : "duplicate_verified_identity",
+      severity: hasRiskyPriorAccount ? "high" : "medium",
+      matchedTypes: Array.from(matchedTypes),
+      linkedUids: linkedList,
+      reason,
+      status: "open",
+      createdAt: FieldValue.serverTimestamp(),
+    });
+  } catch (alertErr) {
+    logger.error("Failed writing fraud_alerts entry:", alertErr);
+  }
+
+  logger.warn(`[ANTI-FRAUD] Flagged UID ${uid}: ${reason}`);
+  return { flagged: true, reason, linkedUids: linkedList };
+}
 
 // ================= HELPER: GET PAYSTACK KEYS =================
 /**
@@ -243,29 +512,29 @@ async function settleDriverCommissionInFirestore(params: {
 // ================= INITIALIZE PAYMENT =================
 export const initializePayment = onCall(async (request) => {
   try {
+    const authUid = requireAuth(request);
     const { email, amount, callback_url, metadata } = request.data || {};
-    const userId = request.auth?.uid || metadata?.userId || metadata?.driverId;
-
-    if (!userId) {
-      throw new HttpsError("unauthenticated", "User not authenticated");
-    }
 
     if (!email || !amount) {
       throw new HttpsError("invalid-argument", "Missing required fields (email, amount)");
     }
 
+    const validAmount = validatePositiveAmount(amount);
     const { secretKey, publicKey } = await getPaystackKeys();
 
+    // Always bind payment metadata to the authenticated caller (never trust client-spoofed userId/driverId)
+    const safeMetadata = {
+      ...(metadata && typeof metadata === "object" ? metadata : {}),
+      userId: authUid,
+      driverId: authUid,
+    };
+
     const responseData = await paystackPost("/transaction/initialize", secretKey, {
-      email,
-      amount: Math.round(Number(amount) * 100),
+      email: String(email).trim(),
+      amount: Math.round(validAmount * 100),
       currency: "GHS",
       callback_url: callback_url || "https://availprime.com/paystack-redirect",
-      metadata: {
-        userId: userId,
-        driverId: userId,
-        ...(metadata || {}),
-      },
+      metadata: safeMetadata,
     });
 
     return {
@@ -275,6 +544,7 @@ export const initializePayment = onCall(async (request) => {
       publicKey: publicKey,
     };
   } catch (error: any) {
+    if (error instanceof HttpsError) throw error;
     logger.error("INIT ERROR:", error.responseData || error.message);
     throw new HttpsError(
       "internal",
@@ -286,50 +556,65 @@ export const initializePayment = onCall(async (request) => {
 // ================= VERIFY PAYMENT =================
 export const verifyPaystackPayment = onCall(async (request) => {
   try {
-    const { reference, userId, usdAmount, phone, network, type } = request.data || {};
-    const effectiveUserId = userId || request.auth?.uid;
+    const authUid = requireAuth(request);
+    const { reference, usdAmount, phone, network, type } = request.data || {};
+    const effectiveUserId = authUid;
 
-    if (!reference || !effectiveUserId) {
-      throw new HttpsError("invalid-argument", "Missing reference or userId");
+    if (!reference || typeof reference !== "string" || !reference.trim()) {
+      throw new HttpsError("invalid-argument", "Missing reference");
     }
 
+    const cleanReference = reference.trim();
     const { db, FieldValue } = getAdmin();
     const secretKey = await getPaystackSecretKey();
 
-    const paymentRef = db.collection("Payments").doc(reference);
+    const paymentRef = db.collection("Payments").doc(cleanReference);
     const existingDoc = await paymentRef.get();
 
-    if (existingDoc.exists && existingDoc.data()?.status === "success") {
+    if (existingDoc.exists) {
       const existingData = existingDoc.data() || {};
-      if (type === "commission_settlement" || existingData.type === "commission_settlement") {
-        await settleDriverCommissionInFirestore({
-          driverId: effectiveUserId,
-          reference,
-          usdAmount: Number(usdAmount || existingData.usdAmount || 0),
-          ghsAmount: Number(existingData.amount || 0),
-          phone: phone || existingData.phone,
-          network: network || existingData.network,
-        });
+      const existingOwner = String(existingData.userId || existingData.driverId || "");
+      if (existingOwner && existingOwner !== effectiveUserId) {
+        throw new HttpsError("permission-denied", "Payment reference does not belong to this account.");
       }
-      return {
-        success: true,
-        isPending: false,
-        status: "success",
-        reference,
-        amount: existingData.amount || 0,
-      };
+
+      if (existingData.status === "success") {
+        if (type === "commission_settlement" || existingData.type === "commission_settlement") {
+          await settleDriverCommissionInFirestore({
+            driverId: effectiveUserId,
+            reference: cleanReference,
+            usdAmount: Number(usdAmount || existingData.usdAmount || 0),
+            ghsAmount: Number(existingData.amount || 0),
+            phone: phone || existingData.phone,
+            network: network || existingData.network,
+          });
+        }
+        return {
+          success: true,
+          isPending: false,
+          status: "success",
+          reference: cleanReference,
+          amount: existingData.amount || 0,
+        };
+      }
     }
 
-    const responseData = await paystackGet(`/transaction/verify/${encodeURIComponent(reference)}`, secretKey);
+    const responseData = await paystackGet(`/transaction/verify/${encodeURIComponent(cleanReference)}`, secretKey);
     const paymentData = responseData?.data;
 
     if (!paymentData) {
       return { success: false, isPending: false, message: "Transaction data not found" };
     }
 
+    // Verify Paystack transaction metadata belongs to caller (prevents replaying another user's reference)
+    const meta = paymentData.metadata || {};
+    const metaOwner = String(meta.driverId || meta.userId || meta.user_id || "");
+    if (metaOwner && metaOwner !== effectiveUserId) {
+      throw new HttpsError("permission-denied", "Payment reference does not belong to this account.");
+    }
+
     // Convert amount back from Pesewas/Kobo to normal currency
     const normalAmount = Number(paymentData.amount || 0) / 100;
-    const meta = paymentData.metadata || {};
     const isCommission =
       type === "commission_settlement" ||
       meta.type === "commission_settlement";
@@ -341,7 +626,7 @@ export const verifyPaystackPayment = onCall(async (request) => {
       await paymentRef.set(
         {
           userId: effectiveUserId,
-          reference,
+          reference: cleanReference,
           amount: normalAmount,
           usdAmount: resolvedUsdAmount,
           type: isCommission ? "commission_settlement" : (meta.type || "payment"),
@@ -357,7 +642,7 @@ export const verifyPaystackPayment = onCall(async (request) => {
       if (isCommission) {
         await settleDriverCommissionInFirestore({
           driverId: effectiveUserId,
-          reference,
+          reference: cleanReference,
           usdAmount: resolvedUsdAmount,
           ghsAmount: normalAmount,
           phone: resolvedPhone,
@@ -399,6 +684,7 @@ export const verifyPaystackPayment = onCall(async (request) => {
       ...paymentData,
     };
   } catch (error: any) {
+    if (error instanceof HttpsError) throw error;
     logger.error("VERIFY ERROR:", error.responseData || error.message);
     throw new HttpsError("internal", error.responseData?.message || error.message);
   }
@@ -407,15 +693,26 @@ export const verifyPaystackPayment = onCall(async (request) => {
 // ================= CHARGE WITH SAVED AUTHORIZATION =================
 export const chargeWithAuthorization = onCall(async (request) => {
   try {
+    const authUid = requireAuth(request);
     const { email, amount, authorization_code, metadata } = request.data || {};
+
+    if (!email || !amount || !authorization_code) {
+      throw new HttpsError("invalid-argument", "Missing required fields (email, amount, authorization_code)");
+    }
+
+    const validAmount = validatePositiveAmount(amount);
     const secretKey = await getPaystackSecretKey();
 
     const responseData = await paystackPost("/transaction/charge_authorization", secretKey, {
-      email,
-      amount: Math.round(Number(amount) * 100),
-      authorization_code,
+      email: String(email).trim(),
+      amount: Math.round(validAmount * 100),
+      authorization_code: String(authorization_code).trim(),
       currency: "GHS",
-      metadata: metadata || {},
+      metadata: {
+        ...(metadata && typeof metadata === "object" ? metadata : {}),
+        userId: authUid,
+        driverId: authUid,
+      },
     });
 
     return {
@@ -427,6 +724,7 @@ export const chargeWithAuthorization = onCall(async (request) => {
       },
     };
   } catch (error: any) {
+    if (error instanceof HttpsError) throw error;
     throw new HttpsError("internal", error.responseData?.message || error.message);
   }
 });
@@ -434,6 +732,7 @@ export const chargeWithAuthorization = onCall(async (request) => {
 // ================= SUBMIT PAYSTACK OTP (CARD) =================
 export const submitPaystackOtp = onCall(async (request) => {
   try {
+    requireAuth(request);
     const { otp, reference } = request.data || {};
 
     if (!otp || !reference) {
@@ -443,8 +742,8 @@ export const submitPaystackOtp = onCall(async (request) => {
     const secretKey = await getPaystackSecretKey();
 
     const responseData = await paystackPost("/transaction/submit_otp", secretKey, {
-      otp,
-      reference,
+      otp: String(otp).trim(),
+      reference: String(reference).trim(),
     });
 
     return {
@@ -455,6 +754,7 @@ export const submitPaystackOtp = onCall(async (request) => {
       },
     };
   } catch (error: any) {
+    if (error instanceof HttpsError) throw error;
     logger.error("OTP Submission Error:", error.responseData?.message || error.message);
     throw new HttpsError("internal", error.responseData?.message || "OTP verification failed");
   }
@@ -463,6 +763,7 @@ export const submitPaystackOtp = onCall(async (request) => {
 // ================= SUBMIT MOMO OTP =================
 export const submitMoMoOtp = onCall(async (request) => {
   try {
+    requireAuth(request);
     const { otp, reference } = request.data || {};
 
     if (!otp || !reference) {
@@ -472,8 +773,8 @@ export const submitMoMoOtp = onCall(async (request) => {
     const secretKey = await getPaystackSecretKey();
 
     const responseData = await paystackPost("/charge/submit_otp", secretKey, {
-      otp,
-      reference,
+      otp: String(otp).trim(),
+      reference: String(reference).trim(),
     });
 
     return {
@@ -484,6 +785,7 @@ export const submitMoMoOtp = onCall(async (request) => {
       },
     };
   } catch (error: any) {
+    if (error instanceof HttpsError) throw error;
     logger.error("MoMo OTP Error:", error.responseData || error.message);
     throw new HttpsError("internal", error.responseData?.message || "OTP verification failed");
   }
@@ -492,13 +794,14 @@ export const submitMoMoOtp = onCall(async (request) => {
 // ================= CHARGE MOBILE MONEY =================
 export const chargeMobileMoney = onCall(async (request) => {
   try {
+    const authUid = requireAuth(request);
     const { email, amount, phone, network, metadata } = request.data || {};
-    const userId = request.auth?.uid || metadata?.userId || metadata?.driverId;
 
     if (!email || !amount || !phone || !network) {
       throw new HttpsError("invalid-argument", "Missing required fields (email, amount, phone, network)");
     }
 
+    const validAmount = validatePositiveAmount(amount);
     const secretKey = await getPaystackSecretKey();
 
     const mapNetwork = (net: string): string => {
@@ -525,19 +828,19 @@ export const chargeMobileMoney = onCall(async (request) => {
     const localPhone = formatLocalGhanaPhone(phone.toString());
 
     const chargePayload = (phoneToUse: string) => ({
-      email,
-      amount: Math.round(Number(amount) * 100),
+      email: String(email).trim(),
+      amount: Math.round(validAmount * 100),
       currency: "GHS",
       mobile_money: {
         phone: phoneToUse,
         provider,
       },
       metadata: {
-        userId: userId || "",
-        driverId: userId || "",
+        ...(metadata && typeof metadata === "object" ? metadata : {}),
+        userId: authUid,
+        driverId: authUid,
         phone: localPhone,
         network,
-        ...(metadata || {}),
       },
     });
 
@@ -559,6 +862,7 @@ export const chargeMobileMoney = onCall(async (request) => {
       data: responseData.data,
     };
   } catch (error: any) {
+    if (error instanceof HttpsError) throw error;
     logger.error("MOMO CHARGE ERROR:", error.responseData || error.message);
     throw new HttpsError(
       "internal",
@@ -579,9 +883,9 @@ export const paystackWebhook = onRequest({ cors: false, invoker: "public" }, asy
       .update(req.rawBody)
       .digest("hex");
 
-    const signature = req.headers["x-paystack-signature"];
+    const signature = String(req.headers["x-paystack-signature"] || "");
 
-    if (hash !== signature) {
+    if (!safeCompareSignatures(hash, signature)) {
       logger.error("❌ Invalid Paystack webhook signature");
       res.status(401).send("Invalid signature");
       return;
@@ -1133,11 +1437,25 @@ export const diditWebhook = onRequest({ cors: false, invoker: "public" }, async 
         if (body.registration_number) updates.businessRegistrationNumber = body.registration_number;
       }
 
+      // Anti-fraud check: detect duplicate IDs/CDLs or ban/debt evasion upon approval
+      const docId = cleanUid || targetDocRef.id;
+      if (isApproved && docId) {
+        try {
+          await recordAndCheckVerifiedIdentity({
+            uid: docId,
+            decision: body.decision,
+            currentData,
+            updates,
+          });
+        } catch (fraudErr) {
+          logger.error("Error running duplicate identity check in diditWebhook:", fraudErr);
+        }
+      }
+
       await targetDocRef.update(updates);
       logger.info(`Successfully updated document ${targetDocRef.path} with Didit status: ${statusStr}`);
 
       // Ensure both Users and drivers collections stay synchronized for driver accounts
-      const docId = cleanUid || targetDocRef.id;
       if (docId) {
         const collectionsToSync = ["Users", "drivers"];
         for (const col of collectionsToSync) {
@@ -1163,4 +1481,479 @@ export const diditWebhook = onRequest({ cors: false, invoker: "public" }, async 
 
   // Fast 2xx response
   res.status(200).json({ status: "ok", event_id: eventId });
+});
+
+// ================= SECURE SERVER-SIDE DIDIT SESSION CREATION =================
+export const createDiditSession = onCall(async (request) => {
+  try {
+    const authUid = requireAuth(request);
+    const { db, FieldValue } = getAdmin();
+    const { isKyb: requestedKyb } = request.data || {};
+
+    const driverSnap = await db.collection("drivers").doc(authUid).get();
+    const userSnap = await db.collection("Users").doc(authUid).get();
+    const profileData = (driverSnap.exists ? driverSnap.data() : userSnap.data()) || {};
+
+    const isBusinessProfile =
+      String(profileData.accountType || "").toLowerCase() === "business" ||
+      String(profileData.role || "").toLowerCase() === "business_driver";
+    const runKyb = typeof requestedKyb === "boolean" ? requestedKyb : isBusinessProfile;
+
+    const cfg = await getDiditApiConfig();
+    const targetWorkflowId = runKyb ? cfg.kybWorkflowId : cfg.kycWorkflowId;
+    const basePortalUrl = runKyb ? cfg.kybUrl : cfg.kycUrl;
+    const vendorSessionUid = `${runKyb ? "kyb" : "kyc"}_${authUid}_${Date.now()}`;
+
+    const fallbackUri = new URL(basePortalUrl);
+    fallbackUri.searchParams.set("vendor_data", vendorSessionUid);
+    let selectedUrl = fallbackUri.toString();
+    let actualSessionId = "";
+
+    if (cfg.apiKey) {
+      try {
+        const response = await fetch("https://verification.didit.me/v3/session/", {
+          method: "POST",
+          headers: {
+            "x-api-key": cfg.apiKey,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            vendor_data: vendorSessionUid,
+            ...(targetWorkflowId ? { workflow_id: targetWorkflowId } : {}),
+          }),
+        });
+
+        const sessionData: any = await response.json().catch(() => ({}));
+        if (response.ok) {
+          if (sessionData.session_id) actualSessionId = String(sessionData.session_id);
+          if (sessionData.url) selectedUrl = String(sessionData.url);
+          else if (sessionData.session_url) selectedUrl = String(sessionData.session_url);
+        } else {
+          logger.warn("Didit server session create non-2xx, falling back to hosted portal URL:", response.status);
+        }
+      } catch (apiErr) {
+        logger.warn("Didit server session create error, falling back to hosted portal URL:", apiErr);
+      }
+    }
+
+    const updateData: Record<string, any> = {
+      diditStatus: "In Progress",
+      verificationStatus: "pending",
+      diditVendorData: vendorSessionUid,
+      diditVerified: false,
+      updatedAt: FieldValue.serverTimestamp(),
+    };
+
+    if (actualSessionId) {
+      updateData.diditSessionId = actualSessionId;
+      if (runKyb) updateData.diditBusinessSessionId = actualSessionId;
+    } else if (runKyb) {
+      updateData.diditBusinessSessionId = vendorSessionUid;
+    } else {
+      updateData.diditSessionId = vendorSessionUid;
+    }
+
+    if (driverSnap.exists) {
+      await db.collection("drivers").doc(authUid).set(updateData, { merge: true });
+    }
+    if (userSnap.exists) {
+      await db.collection("Users").doc(authUid).set(updateData, { merge: true });
+    }
+
+    return {
+      url: selectedUrl,
+      sessionId: actualSessionId || vendorSessionUid,
+      vendorData: vendorSessionUid,
+      isKyb: runKyb,
+    };
+  } catch (error: any) {
+    if (error instanceof HttpsError) throw error;
+    logger.error("createDiditSession error:", error);
+    throw new HttpsError("internal", "Unable to start verification session right now. Please try again.");
+  }
+});
+
+// ================= SECURE SERVER-SIDE DIDIT VERIFICATION SYNC =================
+export const syncDiditVerification = onCall(async (request) => {
+  try {
+    const authUid = requireAuth(request);
+    const { db, FieldValue } = getAdmin();
+
+    const driverRef = db.collection("drivers").doc(authUid);
+    const userRef = db.collection("Users").doc(authUid);
+    const [driverSnap, userSnap] = await Promise.all([driverRef.get(), userRef.get()]);
+    const currentData = (driverSnap.exists ? driverSnap.data() : userSnap.data()) || {};
+
+    const isBusiness =
+      String(currentData.accountType || "").toLowerCase() === "business" ||
+      String(currentData.role || "").toLowerCase() === "business_driver";
+
+    let foundApproved =
+      currentData.diditVerified === true ||
+      String(currentData.diditStatus || "").toLowerCase() === "approved" ||
+      String(currentData.verificationStatus || "").toLowerCase() === "approved";
+
+    let approvedSessionId = String(
+      currentData.diditSessionId || currentData.diditBusinessSessionId || ""
+    );
+    let decisionDetails: any = null;
+
+    const cfg = await getDiditApiConfig();
+
+    const matchesUidVendor = (rawVendor: string): boolean => {
+      const v = rawVendor.trim();
+      return (
+        v === authUid ||
+        v.startsWith(`${authUid}_`) ||
+        v.startsWith(`kyc_${authUid}`) ||
+        v.startsWith(`kyb_${authUid}`)
+      );
+    };
+
+    // 1. Query Didit server-side if not yet approved
+    if (!foundApproved && cfg.apiKey) {
+      const candidateSessionId = approvedSessionId;
+      if (candidateSessionId && candidateSessionId.includes("-")) {
+        try {
+          const resp = await fetch(
+            `https://verification.didit.me/v3/session/${encodeURIComponent(candidateSessionId)}/decision/`,
+            {
+              method: "GET",
+              headers: { "x-api-key": cfg.apiKey, "Content-Type": "application/json" },
+            }
+          );
+          if (resp.ok) {
+            const dec: any = await resp.json().catch(() => null);
+            const decVendor = String(dec?.vendor_data || "");
+            if (dec && (!decVendor || matchesUidVendor(decVendor))) {
+              if (String(dec.status || "").toLowerCase() === "approved") {
+                foundApproved = true;
+                decisionDetails = dec;
+              }
+            }
+          }
+        } catch (err) {
+          logger.warn("syncDiditVerification direct decision check failed:", err);
+        }
+      }
+
+      if (!foundApproved) {
+        const kinds = isBusiness ? ["business", "user"] : ["user", "business"];
+        for (const kind of kinds) {
+          if (foundApproved) break;
+          try {
+            const uri = `https://verification.didit.me/v3/sessions/?page_size=50&session_kind=${kind}&vendor_data=${encodeURIComponent(authUid)}`;
+            const resp = await fetch(uri, {
+              method: "GET",
+              headers: { "x-api-key": cfg.apiKey, "Content-Type": "application/json" },
+            });
+            if (!resp.ok) continue;
+            const json: any = await resp.json().catch(() => ({}));
+            const results = Array.isArray(json.results) ? json.results : [];
+            for (const s of results) {
+              const sVendor = String(s.vendor_data || "");
+              const sStatus = String(s.status || s.kyb_status || "").toLowerCase();
+              if (matchesUidVendor(sVendor) && sStatus === "approved") {
+                foundApproved = true;
+                approvedSessionId = String(s.session_id || approvedSessionId);
+                break;
+              }
+            }
+          } catch (_) {}
+        }
+      }
+    }
+
+    // 2. Fallback: server-side check of DiditWebhookEvents strictly for authUid
+    if (!foundApproved) {
+      try {
+        const eventsSnap = await db
+          .collection("DiditWebhookEvents")
+          .where("status", "==", "Approved")
+          .limit(30)
+          .get();
+        for (const doc of eventsSnap.docs) {
+          const evData = doc.data() || {};
+          if (matchesUidVendor(String(evData.vendorData || ""))) {
+            foundApproved = true;
+            if (evData.sessionId) approvedSessionId = String(evData.sessionId);
+            break;
+          }
+        }
+      } catch (_) {}
+    }
+
+    let flaggedDuplicate = Boolean(currentData.fraudFlag);
+
+    // 3. Authoritatively persist approval via Admin SDK + run duplicate identity fraud check
+    if (foundApproved) {
+      if (!decisionDetails && cfg.apiKey && approvedSessionId && approvedSessionId.includes("-")) {
+        try {
+          const resp = await fetch(
+            `https://verification.didit.me/v3/session/${encodeURIComponent(approvedSessionId)}/decision/`,
+            {
+              method: "GET",
+              headers: { "x-api-key": cfg.apiKey, "Content-Type": "application/json" },
+            }
+          );
+          if (resp.ok) {
+            decisionDetails = await resp.json().catch(() => null);
+          }
+        } catch (_) {}
+      }
+
+      const updateApproved: Record<string, any> = {
+        diditStatus: "Approved",
+        diditVerified: true,
+        isVerified: true,
+        verificationStatus: "approved",
+        verification_status: "approved",
+        verifiedAt: currentData.verifiedAt || new Date().toISOString(),
+        updatedAt: FieldValue.serverTimestamp(),
+      };
+
+      if (approvedSessionId) {
+        updateApproved.diditSessionId = approvedSessionId;
+        if (isBusiness) updateApproved.diditBusinessSessionId = approvedSessionId;
+      }
+
+      if (currentData.adminApprovalStatus !== "approved") {
+        updateApproved.adminApprovalStatus = "pending";
+        updateApproved.adminApproved = false;
+      }
+
+      if (decisionDetails?.registry_checks?.[0]?.company) {
+        const comp = decisionDetails.registry_checks[0].company;
+        if (comp.company_name) updateApproved.companyName = comp.company_name;
+        if (comp.registration_number) updateApproved.businessRegistrationNumber = comp.registration_number;
+        if (comp.tax_number) updateApproved.taxNumber = comp.tax_number;
+        if (comp.registered_address) updateApproved.businessAddress = comp.registered_address;
+      }
+
+      const fraudResult = await recordAndCheckVerifiedIdentity({
+        uid: authUid,
+        decision: decisionDetails,
+        currentData,
+        updates: updateApproved,
+      });
+      if (fraudResult.flagged) flaggedDuplicate = true;
+
+      if (driverSnap.exists) await driverRef.set(updateApproved, { merge: true });
+      if (userSnap.exists) await userRef.set(updateApproved, { merge: true });
+    }
+
+    const finalSnap = driverSnap.exists ? await driverRef.get() : await userRef.get();
+    const finalData = finalSnap.exists ? finalSnap.data() || {} : currentData;
+
+    return {
+      diditStatus: String(finalData.diditStatus || "Not Started"),
+      verificationStatus: String(finalData.verificationStatus || "unverified"),
+      diditVerified: Boolean(finalData.diditVerified),
+      adminApprovalStatus: String(finalData.adminApprovalStatus || "pending"),
+      flaggedDuplicate,
+    };
+  } catch (error: any) {
+    if (error instanceof HttpsError) throw error;
+    logger.error("syncDiditVerification error:", error);
+    throw new HttpsError("internal", "Unable to sync verification status right now. Please try again.");
+  }
+});
+
+// ================= SECURE RATE-LIMITED COMPANY DRIVER LOGIN (CUSTOM TOKEN) =================
+export const companyDriverLogin = onCall(async (request) => {
+  try {
+    const { db, auth, FieldValue } = getAdmin();
+    const rawPhone = String(request.data?.phone || "").trim();
+    const rawPin = String(request.data?.pin || "").trim();
+
+    if (!rawPhone || !rawPin) {
+      throw new HttpsError("invalid-argument", "Phone number and PIN are required.");
+    }
+    if (rawPin.length < 4 || rawPin.length > 6 || !/^\d+$/.test(rawPin)) {
+      throw new HttpsError("invalid-argument", "PIN must be 4 to 6 digits.");
+    }
+
+    const inputPhone = rawPhone.replace(/[\s\-()]/g, "");
+    const candidates = new Set<string>([inputPhone]);
+    if (inputPhone.startsWith("0")) {
+      candidates.add(`+233${inputPhone.substring(1)}`);
+      candidates.add(`233${inputPhone.substring(1)}`);
+    } else if (inputPhone.startsWith("+233")) {
+      candidates.add(`0${inputPhone.substring(4)}`);
+      candidates.add(inputPhone.substring(1));
+    } else if (inputPhone.startsWith("233")) {
+      candidates.add(`0${inputPhone.substring(3)}`);
+      candidates.add(`+${inputPhone}`);
+    }
+    const last9Input = inputPhone.length >= 9 ? inputPhone.substring(inputPhone.length - 9) : inputPhone;
+
+    // 1. Locate fleet driver doc server-side (works under strict Firestore rules)
+    let matchedDoc: any = null;
+    for (const phoneCandidate of candidates) {
+      const snap = await db
+        .collectionGroup("fleet_drivers")
+        .where("phoneNumber", "==", phoneCandidate)
+        .limit(1)
+        .get();
+      if (!snap.empty) {
+        matchedDoc = snap.docs[0];
+        break;
+      }
+    }
+
+    if (!matchedDoc) {
+      const allDrivers = await db.collectionGroup("fleet_drivers").get();
+      for (const doc of allDrivers.docs) {
+        const storedPhone = String(doc.data().phoneNumber || "").replace(/[\s\-()]/g, "");
+        const last9Stored = storedPhone.length >= 9 ? storedPhone.substring(storedPhone.length - 9) : storedPhone;
+        if (storedPhone && (candidates.has(storedPhone) || (last9Input.length >= 9 && last9Stored === last9Input))) {
+          matchedDoc = doc;
+          break;
+        }
+      }
+    }
+
+    if (!matchedDoc) {
+      throw new HttpsError(
+        "not-found",
+        "No fleet driver profile was found with this phone number. Please contact your company fleet manager."
+      );
+    }
+
+    const driverId = matchedDoc.id;
+    const data = matchedDoc.data() || {};
+    const companyId = String(data.companyId || matchedDoc.ref.parent.parent?.id || "").trim();
+
+    if (!companyId) {
+      throw new HttpsError(
+        "permission-denied",
+        "This driver profile is not linked to a corporate fleet company. Please contact your fleet manager."
+      );
+    }
+
+    // 2. Server-side brute-force lockout protection (max 5 failed attempts -> 15-minute cooldown)
+    const lockRef = db.collection("security_login_attempts").doc(`fleet_${driverId}`);
+    const lockSnap = await lockRef.get();
+    const lockData = lockSnap.exists ? lockSnap.data() || {} : {};
+    const lockedUntilMs = Number(lockData.lockedUntilMs || 0);
+    const nowMs = Date.now();
+
+    if (lockedUntilMs > nowMs) {
+      const minsLeft = Math.max(1, Math.ceil((lockedUntilMs - nowMs) / 60000));
+      throw new HttpsError(
+        "resource-exhausted",
+        `Too many incorrect PIN attempts. Please wait ${minsLeft} minute(s) before trying again.`
+      );
+    }
+
+    // 3. Verify PIN using constant-time comparison (supports scrypt hash & auto-upgrades legacy plaintext PINs)
+    const storedHash = String(data.pinHash || "");
+    const storedPlain = String(data.pin || data.accessPin || "");
+    const pinCheck = verifyStoredPin(rawPin, storedHash, storedPlain);
+
+    if (!pinCheck.valid) {
+      const nextAttempts = Number(lockData.failedAttempts || 0) + 1;
+      const shouldLock = nextAttempts >= 5;
+      await lockRef.set(
+        {
+          failedAttempts: shouldLock ? 0 : nextAttempts,
+          lockedUntilMs: shouldLock ? nowMs + 15 * 60 * 1000 : 0,
+          lastAttemptAt: FieldValue.serverTimestamp(),
+        },
+        { merge: true }
+      );
+      throw new HttpsError(
+        "permission-denied",
+        shouldLock
+          ? "Too many incorrect PIN attempts. Login is temporarily locked for 15 minutes."
+          : "Incorrect PIN. Please enter the 4-6 digit passcode given by your company fleet manager."
+      );
+    }
+
+    // Reset lockout counter on valid PIN
+    if (lockSnap.exists) {
+      await lockRef.delete().catch(() => {});
+    }
+
+    // Auto-upgrade legacy plaintext PIN to salted scrypt hash
+    if (pinCheck.needsUpgrade) {
+      try {
+        await matchedDoc.ref.set({ pinHash: createScryptPinHash(rawPin) }, { merge: true });
+      } catch (_) {}
+    }
+
+    // 4. Validate driver status and active parent corporate fleet company
+    const driverStatus = String(data.status || "").trim().toLowerCase();
+    if (["suspended", "blocked", "disabled", "inactive"].includes(driverStatus)) {
+      throw new HttpsError(
+        "permission-denied",
+        "Your company driver access has been disabled by your fleet manager."
+      );
+    }
+
+    const compSnap = await db.collection("drivers").doc(companyId).get();
+    const compData = compSnap.exists ? compSnap.data() || {} : null;
+    if (!compData || compData.deletionRequested === true) {
+      throw new HttpsError(
+        "permission-denied",
+        "Your fleet company account is no longer active. Please contact your fleet manager."
+      );
+    }
+
+    const compRole = String(compData.role || "").trim().toLowerCase();
+    const compAccountType = String(compData.accountType || "").trim().toLowerCase();
+    const compStatus = String(compData.status || "").trim().toLowerCase();
+
+    if (compAccountType !== "business" && compRole !== "business_driver") {
+      throw new HttpsError(
+        "permission-denied",
+        "This driver profile is not linked to a valid corporate fleet company."
+      );
+    }
+    if (["suspended", "blocked", "disabled"].includes(compStatus)) {
+      throw new HttpsError(
+        "permission-denied",
+        "Your fleet company account is currently suspended. Please contact your fleet manager."
+      );
+    }
+
+    // 5. Mint a signed Firebase Auth Custom Token with company claims (no hardcoded password!)
+    const customUid = `fleet_${driverId}`;
+    logger.info("companyDriverLogin: minting custom token", { driverId, companyId, customUid });
+    const customToken = await auth.createCustomToken(customUid, {
+      role: "company_driver",
+      companyId,
+      fleetDriverId: driverId,
+    });
+
+    const companyName = String(compData.companyName || compData.fullName || "Fleet Company");
+    const companyPhone = String(compData.phoneNumber || compData.phone || "");
+
+    logger.info("companyDriverLogin: success", { driverId, companyId });
+    return {
+      customToken,
+      driver: {
+        id: driverId,
+        fullName: String(data.fullName || "Fleet Driver"),
+        phoneNumber: String(data.phoneNumber || inputPhone),
+        assignedTruckPlate: String(data.assignedTruckPlate || ""),
+        assignedTruckId: String(data.assignedTruckId || ""),
+        licenseNumber: String(data.licenseNumber || ""),
+        currentBookingId: String(data.currentBookingId || ""),
+      },
+      company: {
+        id: companyId,
+        name: companyName,
+        phone: companyPhone,
+      },
+    };
+  } catch (error: any) {
+    if (error instanceof HttpsError) throw error;
+    logger.error("companyDriverLogin error:", {
+      code: error?.code || error?.errorInfo?.code,
+      message: error?.message,
+      stack: error?.stack,
+    });
+    throw new HttpsError("internal", "Unable to sign in right now. Please try again.");
+  }
 });

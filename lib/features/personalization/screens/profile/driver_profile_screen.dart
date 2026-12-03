@@ -893,7 +893,7 @@ class DriverProfileScreen extends StatelessWidget {
                     onPressed: () => Get.toNamed(AvailRoutes.accountDeletion),
                     icon: const Icon(Iconsax.user_remove, size: 16, color: Colors.red),
                     label: const Text(
-                      'Request Account & Data Deletion',
+                      'Account & Data Deletion',
                       style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.red),
                     ),
                     style: OutlinedButton.styleFrom(

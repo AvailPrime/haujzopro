@@ -58,15 +58,25 @@
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>Haujzo Pro uses your location while using the app to show nearby freight jobs, provide route navigation, and share live delivery progress with shippers.</string>
 	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
-	<string>Haujzo Pro uses your location to provide continuous route navigation, track active freight deliveries, and share real-time arrival updates with shippers even when the app is in the background.</string>
+	<string>Haujzo Pro uses your location to show nearby freight jobs, provide turn-by-turn route navigation, and share live delivery telemetry with shippers during active trips.</string>
 	<key>NSLocationAlwaysUsageDescription</key>
 	<string>Haujzo Pro uses your location to track active freight deliveries and share real-time arrival updates with shippers while you are on a trip.</string>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>fetch</string>
+		<string>remote-notification</string>
+	</array>
+	<key>UIStatusBarHidden</key>
+	<false/>
+	<key>UIViewControllerBasedStatusBarAppearance</key>
+	<false/>
 	<key>LSApplicationQueriesSchemes</key>
 	<array>
 		<string>tel</string>
 		<string>sms</string>
 		<string>mailto</string>
 		<string>https</string>
+		<string>http</string>
 		<string>whatsapp</string>
 		<string>waze</string>
 		<string>comgooglemaps</string>

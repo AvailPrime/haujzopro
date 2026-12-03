@@ -1,4 +1,4 @@
-import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -61,11 +61,73 @@ class LoginController extends GetxController {
       }
     } catch (e) {
       isLoading.value = false;
-      AvailLoaders.errorSnackBar(title: 'Login Failed', message: e.toString());
+      final friendlyMessage = AuthenticationRepository.mapAuthError(
+        e,
+        fallback: 'Unable to sign in right now. Please check your details and try again.',
+      );
+      final isNotFound = e is AuthFailureException && e.isAccountNotFound;
+      final isUnauthorized = e is AuthFailureException && e.isUnauthorizedRole;
+      final showSignUpAction = e is AuthFailureException && e.shouldSuggestSignUp;
+
+      final title = isUnauthorized
+          ? 'Access Restricted'
+          : (isNotFound ? 'Account Not Found' : 'Sign In Failed');
+
+      AvailLoaders.errorSnackBar(
+        title: title,
+        message: friendlyMessage,
+        duration: (showSignUpAction || isUnauthorized) ? 6 : 4,
+        mainButton: showSignUpAction
+            ? TextButton(
+                onPressed: () {
+                  if (Get.isSnackbarOpen) Get.back();
+                  Get.toNamed(AvailRoutes.signup);
+                },
+                child: const Text(
+                  'Sign Up',
+                  style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+                ),
+              )
+            : null,
+      );
     }
   }
 
-  /// Sign In as a Company Driver using Phone Number + PIN
+  /// Send a Firebase password reset link for Solo Driver / Fleet Owner accounts
+  Future<bool> sendPasswordResetEmail(String rawEmail) async {
+    final targetEmail = rawEmail.trim();
+    if (targetEmail.isEmpty || !GetUtils.isEmail(targetEmail)) {
+      AvailLoaders.errorSnackBar(
+        title: 'Invalid Email',
+        message: 'Please enter a valid registered email address.',
+      );
+      return false;
+    }
+
+    try {
+      isLoading.value = true;
+      await Get.find<AuthenticationRepository>().sendPasswordResetEmail(targetEmail);
+      isLoading.value = false;
+      AvailLoaders.successSnackBar(
+        title: 'Reset Link Sent',
+        message: 'Password reset instructions have been sent to $targetEmail.',
+      );
+      return true;
+    } catch (e) {
+      isLoading.value = false;
+      AvailLoaders.errorSnackBar(
+        title: 'Password Reset Failed',
+        message: AuthenticationRepository.mapAuthError(
+          e,
+          fallback: 'Could not send password reset email. Please try again.',
+        ),
+      );
+      return false;
+    }
+  }
+
+  /// Sign In as a Company Driver using Phone Number + PIN via server-side Cloud Function
+  /// (rate-limited, scrypt-hashed PIN verification, signed Firebase Auth Custom Token).
   Future<void> companyDriverSignIn([GlobalKey<FormState>? formKey]) async {
     try {
       final key = formKey ?? driverLoginFormKey;
@@ -74,188 +136,138 @@ class LoginController extends GetxController {
       isLoading.value = true;
       HapticFeedback.lightImpact();
 
-      final inputPhone = driverPhone.text.trim().replaceAll(RegExp(r'[\s\-]'), '');
+      final inputPhone = driverPhone.text.trim();
       final inputPin = driverPin.text.trim();
 
-      // Build possible phone candidates
-      final List<String> candidates = [inputPhone];
-      if (inputPhone.startsWith('0')) {
-        candidates.add('+233${inputPhone.substring(1)}');
-        candidates.add('233${inputPhone.substring(1)}');
-      } else if (inputPhone.startsWith('+233')) {
-        candidates.add('0${inputPhone.substring(4)}');
-      } else if (inputPhone.startsWith('233')) {
-        candidates.add('0${inputPhone.substring(3)}');
-        candidates.add('+$inputPhone');
-      }
+      debugPrint('[COMPANY DRIVER LOGIN] Calling Cloud Function companyDriverLogin | phone=$inputPhone | pinLength=${inputPin.length}');
 
-      QueryDocumentSnapshot<Map<String, dynamic>>? matchedDoc;
+      final callable = FirebaseFunctions.instance.httpsCallable('companyDriverLogin');
+      final response = await callable.call<dynamic>({
+        'phone': inputPhone,
+        'pin': inputPin,
+      });
 
-      // 1. Try indexed query first; if index is not yet built in Firebase, catch and gracefully fall through
-      try {
-        for (final phoneCandidate in candidates) {
-          final snap = await FirebaseFirestore.instance
-              .collectionGroup('fleet_drivers')
-              .where('phoneNumber', isEqualTo: phoneCandidate)
-              .limit(1)
-              .get();
-          if (snap.docs.isNotEmpty) {
-            matchedDoc = snap.docs.first;
-            break;
-          }
-        }
-      } catch (queryErr) {
-        debugPrint('[LOGIN] CollectionGroup index query error (falling through to non-indexed scan): $queryErr');
-      }
+      debugPrint('[COMPANY DRIVER LOGIN] Cloud Function responded | hasData=${response.data != null}');
 
-      // 2. Fallback: query collection group without index constraint and match phone numbers
-      if (matchedDoc == null) {
-        try {
-          final allDrivers = await FirebaseFirestore.instance.collectionGroup('fleet_drivers').get();
-          final last9Input = inputPhone.length >= 9 ? inputPhone.substring(inputPhone.length - 9) : inputPhone;
-          for (final doc in allDrivers.docs) {
-            final p = (doc.data()['phoneNumber'] ?? '').toString().replaceAll(RegExp(r'[\s\-]'), '');
-            final last9Stored = p.length >= 9 ? p.substring(p.length - 9) : p;
-            if (p.isNotEmpty && (candidates.contains(p) || p == inputPhone || last9Stored == last9Input)) {
-              matchedDoc = doc;
-              break;
-            }
-          }
-        } catch (cgErr) {
-          debugPrint('[LOGIN] CollectionGroup scan error: $cgErr');
-        }
-      }
-
-      // 3. Fallback: direct company subcollections scan (works under all security rules and requires 0 indexes)
-      if (matchedDoc == null) {
-        try {
-          final last9Input = inputPhone.length >= 9 ? inputPhone.substring(inputPhone.length - 9) : inputPhone;
-          final companiesSnap = await FirebaseFirestore.instance.collection('drivers').get();
-          for (final compDoc in companiesSnap.docs) {
-            final fleetSnap = await compDoc.reference.collection('fleet_drivers').get();
-            for (final doc in fleetSnap.docs) {
-              final p = (doc.data()['phoneNumber'] ?? '').toString().replaceAll(RegExp(r'[\s\-]'), '');
-              final last9Stored = p.length >= 9 ? p.substring(p.length - 9) : p;
-              if (p.isNotEmpty && (candidates.contains(p) || p == inputPhone || last9Stored == last9Input)) {
-                matchedDoc = doc;
-                break;
-              }
-            }
-            if (matchedDoc != null) break;
-          }
-        } catch (dirErr) {
-          debugPrint('[LOGIN] Direct subcollections scan error: $dirErr');
-        }
-      }
-
-      if (matchedDoc == null) {
-        throw 'No fleet driver profile found with phone number "${driverPhone.text.trim()}". Please contact your company fleet manager.';
-      }
-
-      final data = matchedDoc.data();
-      final storedPin = (data['pin'] ?? data['accessPin'] ?? '123456').toString().trim();
-
-      if (storedPin != inputPin) {
-        throw 'Incorrect PIN. Please enter the 4-6 digit passcode given by your company manager.';
-      }
-
-      final driverName = (data['fullName'] ?? 'Fleet Driver').toString();
-      final companyId = (data['companyId'] ?? matchedDoc.reference.parent.parent?.id ?? '').toString();
-      String companyName = 'Fleet Company';
-      String companyPhone = '';
-
-      if (companyId.isNotEmpty) {
-        try {
-          final compDoc = await FirebaseFirestore.instance.collection('drivers').doc(companyId).get();
-          if (compDoc.exists && compDoc.data() != null) {
-            companyName = (compDoc.data()?['companyName'] ?? compDoc.data()?['fullName'] ?? 'Fleet Company').toString();
-            companyPhone = (compDoc.data()?['phoneNumber'] ?? compDoc.data()?['phone'] ?? '').toString();
-          }
-        } catch (_) {}
-      }
-
-      // Persist Company Driver session in GetStorage first so reactive listeners know this is a company driver
-      final storage = GetStorage();
-      storage.write('is_company_driver', true);
-      storage.write('company_driver_id', matchedDoc.id);
-      storage.write('company_id', companyId);
-      storage.write('company_name', companyName);
-      if (companyPhone.isNotEmpty) {
-        storage.write('company_phone', companyPhone);
-      } else {
-        storage.remove('company_phone');
-      }
-      storage.write('company_driver_name', driverName);
-      storage.write('company_driver_phone', data['phoneNumber'] ?? inputPhone);
-      storage.write('company_driver_truck_plate', data['assignedTruckPlate'] ?? '');
-      storage.write('company_driver_truck_id', data['assignedTruckId'] ?? '');
-      storage.write('company_driver_license', data['licenseNumber'] ?? '');
-      final currentBookingId = (data['currentBookingId'] ?? '').toString();
-      if (currentBookingId.isNotEmpty) {
-        storage.write('company_driver_current_booking_id', currentBookingId);
-      } else {
-        storage.remove('company_driver_current_booking_id');
-      }
-
-      // Establish authenticated Firebase session using standard Email/Password provider
-      // (Bypasses Anonymous Auth restrictions without requiring Console configuration)
-      final authEmail = 'driver_${matchedDoc.id.toLowerCase()}@truckbooking.com';
-      final authPassword = 'Driver_${matchedDoc.id}_2026!';
-
-      try {
-        await FirebaseAuth.instance.signInWithEmailAndPassword(
-          email: authEmail,
-          password: authPassword,
+      final rawData = response.data;
+      if (rawData is! Map) {
+        debugPrint('[COMPANY DRIVER LOGIN] Unexpected payload type: ${rawData.runtimeType}');
+        throw const AuthFailureException(
+          'unknown',
+          'Unable to complete company driver sign-in right now. Please try again.',
         );
-      } on FirebaseAuthException catch (authErr) {
-        if (authErr.code == 'user-not-found' ||
-            authErr.code == 'invalid-credential' ||
-            authErr.code == 'wrong-password') {
-          try {
-            await FirebaseAuth.instance.createUserWithEmailAndPassword(
-              email: authEmail,
-              password: authPassword,
-            );
-          } on FirebaseAuthException catch (createErr) {
-            if (createErr.code == 'email-already-in-use') {
-              try {
-                await FirebaseAuth.instance.signInWithEmailAndPassword(
-                  email: authEmail,
-                  password: authPassword,
-                );
-              } catch (_) {}
-            } else {
-              debugPrint('[LOGIN] Could not create Firebase Auth account: $createErr');
-            }
-          }
+      }
+
+      final payload = Map<String, dynamic>.from(rawData);
+      final customToken = (payload['customToken'] ?? '').toString().trim();
+      final driverData = payload['driver'] is Map
+          ? Map<String, dynamic>.from(payload['driver'] as Map)
+          : <String, dynamic>{};
+      final companyData = payload['company'] is Map
+          ? Map<String, dynamic>.from(payload['company'] as Map)
+          : <String, dynamic>{};
+
+      final driverId = (driverData['id'] ?? '').toString().trim();
+      final driverName = (driverData['fullName'] ?? 'Fleet Driver').toString();
+      final companyId = (companyData['id'] ?? '').toString().trim();
+      final companyName = (companyData['name'] ?? 'Fleet Company').toString();
+      final companyPhone = (companyData['phone'] ?? '').toString().trim();
+
+      debugPrint('[COMPANY DRIVER LOGIN] Verified server payload | driverId=$driverId | companyId=$companyId | companyName=$companyName | hasToken=${customToken.isNotEmpty}');
+
+      if (customToken.isEmpty || driverId.isEmpty || companyId.isEmpty) {
+        throw const AuthFailureException(
+          'unknown',
+          'Incomplete company driver credentials returned by server. Please try again.',
+        );
+      }
+
+      final authRepo = Get.find<AuthenticationRepository>();
+      final storage = GetStorage();
+
+      authRepo.isValidatingLogin = true;
+      try {
+        debugPrint('[COMPANY DRIVER LOGIN] Signing in to Firebase Auth with custom token...');
+        final cred = await FirebaseAuth.instance.signInWithCustomToken(customToken);
+        debugPrint('[COMPANY DRIVER LOGIN] Firebase Auth custom-token sign-in succeeded | uid=${cred.user?.uid}');
+
+        // Persist Company Driver session in GetStorage once signed in with server-minted token
+        storage.write('is_company_driver', true);
+        storage.write('company_driver_id', driverId);
+        storage.write('company_id', companyId);
+        storage.write('company_name', companyName);
+        if (companyPhone.isNotEmpty) {
+          storage.write('company_phone', companyPhone);
         } else {
-          debugPrint('[LOGIN] Firebase Auth sign in notice: $authErr');
+          storage.remove('company_phone');
         }
-      } catch (authEx) {
-        debugPrint('[LOGIN] Unexpected Firebase Auth notice: $authEx');
-      }
+        storage.write('company_driver_name', driverName);
+        storage.write('company_driver_phone', driverData['phoneNumber'] ?? inputPhone);
+        storage.write('company_driver_truck_plate', driverData['assignedTruckPlate'] ?? '');
+        storage.write('company_driver_truck_id', driverData['assignedTruckId'] ?? '');
+        storage.write('company_driver_license', driverData['licenseNumber'] ?? '');
+        final currentBookingId = (driverData['currentBookingId'] ?? '').toString();
+        if (currentBookingId.isNotEmpty) {
+          storage.write('company_driver_current_booking_id', currentBookingId);
+        } else {
+          storage.remove('company_driver_current_booking_id');
+        }
 
-      // Reinitialize controllers specifically for Company Driver mode
-      if (Get.isRegistered<DriverDashboardController>()) {
-        Get.find<DriverDashboardController>().reinitializeForCurrentUser();
-      }
-      if (Get.isRegistered<ActiveJobsController>()) {
-        Get.find<ActiveJobsController>().fetchActiveJobs();
-      }
+        // Reinitialize controllers specifically for Company Driver mode
+        if (Get.isRegistered<DriverDashboardController>()) {
+          Get.find<DriverDashboardController>().reinitializeForCurrentUser();
+        }
+        if (Get.isRegistered<ActiveJobsController>()) {
+          Get.find<ActiveJobsController>().fetchActiveJobs();
+        }
 
+        isLoading.value = false;
+
+        AvailLoaders.successSnackBar(
+          title: 'Welcome, $driverName! 🚚',
+          message: 'Logged in as company driver for $companyName.',
+        );
+
+        if (Get.currentRoute != AvailRoutes.driverNavigationMenu) {
+          Get.offAllNamed(AvailRoutes.driverNavigationMenu);
+        }
+      } finally {
+        authRepo.isValidatingLogin = false;
+      }
+    } on FirebaseFunctionsException catch (e, stackTrace) {
       isLoading.value = false;
-
-      AvailLoaders.successSnackBar(
-        title: 'Welcome, $driverName! 🚚',
-        message: 'Logged in as company driver for $companyName.',
+      debugPrint('[COMPANY DRIVER LOGIN] FirebaseFunctionsException | code=${e.code} | message=${e.message} | details=${e.details}\n$stackTrace');
+      final serverMessage = (e.message ?? '').trim();
+      final isUnavailable = e.code == 'unavailable' || e.code == 'deadline-exceeded';
+      AvailLoaders.errorSnackBar(
+        title: e.code == 'resource-exhausted' ? 'Login Temporarily Locked' : 'Driver Login Failed',
+        message: isUnavailable
+            ? 'Unable to reach the server. Please check your internet connection and try again.'
+            : (serverMessage.isNotEmpty
+                ? serverMessage
+                : 'Unable to sign in as a company driver right now. Please try again.'),
+        duration: e.code == 'resource-exhausted' ? 6 : 4,
       );
-
-      if (Get.currentRoute != AvailRoutes.driverNavigationMenu) {
-        Get.offAllNamed(AvailRoutes.driverNavigationMenu);
-      }
-    } catch (e) {
+    } on FirebaseAuthException catch (e, stackTrace) {
       isLoading.value = false;
-      AvailLoaders.errorSnackBar(title: 'Driver Login Failed', message: e.toString());
+      debugPrint('[COMPANY DRIVER LOGIN] FirebaseAuthException | code=${e.code} | message=${e.message}\n$stackTrace');
+      AvailLoaders.errorSnackBar(
+        title: 'Driver Login Failed',
+        message: AuthenticationRepository.mapAuthError(
+          e,
+          fallback: 'Unable to sign in as a company driver right now. Please try again.',
+        ),
+      );
+    } catch (e, stackTrace) {
+      isLoading.value = false;
+      debugPrint('[COMPANY DRIVER LOGIN] Unexpected error: $e\n$stackTrace');
+      AvailLoaders.errorSnackBar(
+        title: 'Driver Login Failed',
+        message: AuthenticationRepository.mapAuthError(
+          e,
+          fallback: 'Unable to sign in as a company driver right now. Please try again.',
+        ),
+      );
     }
   }
 }

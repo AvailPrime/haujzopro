@@ -58,6 +58,25 @@ class FleetDriverModel {
         'updatedAt': FieldValue.serverTimestamp(),
       };
 
+  /// Partial update map that omits immutable fields (`id`, `companyId`, `createdAt`)
+  /// so Firestore security rules (`areImmutableFieldsUnchanged`) never reject edits
+  /// due to Timestamp nanosecond-to-microsecond rounding.
+  Map<String, dynamic> toUpdateJson() => {
+        'fullName': fullName,
+        'phoneNumber': phoneNumber,
+        'licenseNumber': licenseNumber,
+        'licenseClass': licenseClass,
+        'status': status,
+        'pin': pin,
+        'assignedTruckId': assignedTruckId,
+        'assignedTruckPlate': assignedTruckPlate,
+        'currentBookingId': currentBookingId,
+        'rating': rating,
+        'completedTrips': completedTrips,
+        'profilePicture': profilePicture,
+        'updatedAt': FieldValue.serverTimestamp(),
+      };
+
   factory FleetDriverModel.fromSnapshot(DocumentSnapshot<Map<String, dynamic>> doc) {
     final data = doc.data() ?? {};
     return FleetDriverModel.fromMap(data, doc.id);

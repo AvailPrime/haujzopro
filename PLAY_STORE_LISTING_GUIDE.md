@@ -84,17 +84,16 @@ Static public HTML pages are included in `web/` and automatically deployed to yo
 * **Terms of Service URL:** `https://pro-haujzo.web.app/terms-of-service.html`
 * **Account & Data Deletion URL:** `https://pro-haujzo.web.app/account-deletion.html`
 
-*(Note: Users can also request account deletion directly inside the app via **Profile > Settings > Account & Data Deletion**).*
+*(Note: Users permanently delete their account immediately inside the app via **Profile > Settings > Delete Account** once they pass the Pre-Deletion Clearance Check).*
 
 ---
 
 ## 4. Google Play "App Content" Declarations Answers
 
-### A. Sensitive Permissions & APIs — Background Location (`ACCESS_BACKGROUND_LOCATION`)
-* **Core Purpose Declaration:**
-  > "Haujzo Pro is a commercial freight driver dispatch and navigation app. When a driver toggles Online or is actively executing an assigned freight booking, the app collects background location data so cargo shippers and fleet dispatchers receive continuous live shipment tracking, accurate ETAs, and automated geofence arrival verification at pickup and dropoff terminals even while the driver switches to external navigation apps or locks the screen."
-* **In-App Prominent Disclosure:** Implemented in `DriverDashboardController.checkLocationPermission()` (displays a modal disclosure dialog explaining background location tracking before triggering the OS permission prompt) and in `PrivacyPolicyScreen`.
-* **Video Demonstration Tip:** Record a 30-second screen capture showing a driver tapping Online / location check, viewing the **Location Access Disclosure** dialog, tapping **Continue**, granting Android location permission, and navigating an active freight booking on the map.
+### A. Permissions Hygiene — Foreground Location Only (Matches Haujzo Shipper)
+* **`ACCESS_FINE_LOCATION` & `ACCESS_COARSE_LOCATION` (Kept):** Used only while the app is open/in use for live freight matching, turn-by-turn route navigation, geofence arrival verification, and sharing active delivery progress with shippers.
+* **`ACCESS_BACKGROUND_LOCATION` (Not Declared):** Not declared in `AndroidManifest.xml`, so you should **NOT** declare background location access in Google Play Console (matching the approved Haujzo Shipper app and avoiding Play's strict Background Location review hold).
+* **In-App Location Disclosure:** Implemented in `DriverDashboardController.checkLocationPermission()` (displays a clear Location Access Disclosure dialog before requesting Android foreground location permission) and documented in `PrivacyPolicyScreen` / `web/privacy-policy.html`.
 
 ### B. App Access (Login Credentials for Google Play Reviewers)
 Provide Google Play reviewers with test credentials in **Play Console > App content > App access**:

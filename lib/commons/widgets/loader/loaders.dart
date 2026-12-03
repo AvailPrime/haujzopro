@@ -112,7 +112,12 @@ class AvailLoaders {
     );
   }
 
-  static void errorSnackBar({required String title, String message = ''}) {
+  static void errorSnackBar({
+    required String title,
+    String message = '',
+    int duration = 4,
+    TextButton? mainButton,
+  }) {
     Get.snackbar(
       title,
       message,
@@ -121,9 +126,10 @@ class AvailLoaders {
       colorText: AvailColors.white,
       backgroundColor: Colors.red.shade600,
       snackPosition: SnackPosition.BOTTOM,
-      duration: const Duration(seconds: 3),
+      duration: Duration(seconds: duration),
       margin: const EdgeInsets.all(20),
       icon: const Icon(Iconsax.warning_2, color: AvailColors.white),
+      mainButton: mainButton,
     );
   }
 

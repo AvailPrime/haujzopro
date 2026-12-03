@@ -118,7 +118,7 @@ class PrivacyPolicyScreen extends StatelessWidget {
                     const SizedBox(width: 10),
                     Expanded(
                       child: Text(
-                        'Prominent Disclosure: Background Location Telematics',
+                        'Prominent Disclosure: Live Location Telematics',
                         style: TextStyle(
                           fontWeight: FontWeight.bold,
                           fontSize: 13.5,
@@ -130,10 +130,10 @@ class PrivacyPolicyScreen extends StatelessWidget {
                 ),
                 const SizedBox(height: 10),
                 Text(
-                  'Haujzo Pro collects precise and approximate location data (ACCESS_FINE_LOCATION, ACCESS_COARSE_LOCATION, ACCESS_BACKGROUND_LOCATION) to enable real-time freight matching, continuous shipper shipment tracking, turn-by-turn navigation, geofence arrival verification, and dispute telemetry EVEN WHEN THE APP IS CLOSED OR NOT IN USE (background location).\n\n'
-                  '• When Collection Occurs: Live GPS coordinates, speed, and heading/bearing are streamed via Firebase Realtime Database and Cloud Firestore only when you are toggled "Online" or actively executing an assigned freight booking.\n'
+                  'Haujzo Pro collects precise and approximate location data (ACCESS_FINE_LOCATION, ACCESS_COARSE_LOCATION) while you use the app to enable real-time freight matching, live shipper shipment tracking, turn-by-turn navigation, geofence arrival verification, and dispute telemetry.\n\n'
+                  '• When Collection Occurs: Live GPS coordinates, speed, and heading/bearing are streamed via Firebase Realtime Database and Cloud Firestore only when you are toggled "Online" or actively executing an assigned freight booking while using the app.\n'
                   '• Who Receives Your Location: Your live map pin, vehicle plate, and ETA are visible to the booking Shipper (on the Haujzo Shipper app), your Corporate Fleet Manager (if applicable), and Haujzo Portal operations controllers.\n'
-                  '• When Collection Stops: Background location streaming halts once you toggle "Offline" with no active trips remaining, or revoke location permission in device settings.',
+                  '• When Collection Stops: Location streaming halts once you toggle "Offline" with no active trips remaining, or revoke location permission in device settings.',
                   style: TextStyle(
                     fontSize: 12.2,
                     color: dark ? Colors.amber.shade100 : Colors.brown.shade900,
@@ -198,7 +198,7 @@ class PrivacyPolicyScreen extends StatelessWidget {
             title: '6. Data Retention, Legal Archival & Fraud Prevention',
             icon: Iconsax.archive_tick,
             body:
-                'We retain your active account profile while you operate on Haujzo Pro. Even after an Account Deletion Request, Haujzo legally retains or anonymizes completed freight manifests, official PDF receipts, Paystack settlement records, dispute logs, and fraud/ban identifiers for statutory tax, commercial transport, and anti-fraud compliance periods.',
+                'We retain your active account profile while you operate on Haujzo Pro. Even after permanent account deletion, Haujzo legally retains or anonymizes completed freight manifests, official PDF receipts, Paystack settlement records, dispute logs, and fraud/ban identifiers for statutory tax, commercial transport, and anti-fraud compliance periods.',
           ),
 
           Obx(() {
@@ -208,7 +208,7 @@ class PrivacyPolicyScreen extends StatelessWidget {
               title: '7. Your Privacy Rights & In-App Account Deletion',
               icon: Iconsax.trash,
               body:
-                  'You may inspect, update, or request deletion of your personal data at any time. Non-statutory personal identifiers are purged within 30 days once active trips and pending commission balances are settled.\n\n'
+                  'You may inspect, update, or permanently delete your Haujzo Pro account directly inside the app at any time once you pass the Pre-Deletion Clearance Check (no active freight trips and no unsettled platform commission balances). Your sign-in credentials, profile photo, saved payout wallets, push tokens, and live GPS tracking are deleted immediately.\n\n'
                   'Data Protection & Support Contact:\n'
                   'Privacy / DPO Email: privacy@haujzo.com\n'
                   'Support Email: ${cfg.supportEmail}\n'
@@ -225,7 +225,7 @@ class PrivacyPolicyScreen extends StatelessWidget {
               onPressed: () => Get.toNamed(AvailRoutes.accountDeletion),
               icon: const Icon(Iconsax.user_remove, color: Colors.red, size: 18),
               label: const Text(
-                'Go to Account & Data Deletion Request',
+                'Go to Delete Account',
                 style: TextStyle(color: Colors.red, fontWeight: FontWeight.bold, fontSize: 13),
               ),
               style: OutlinedButton.styleFrom(

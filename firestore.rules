@@ -15,7 +15,7 @@ service cloud.firestore {
     //   - username / Username: string (0..80 chars)
     //   - email / Email: string (optional, valid email format or empty, <= 160 chars)
     //   - phoneNumber / PhoneNumber: string (optional, <= 30 chars)
-    //   - profilePicture / ProfilePicture: string (optional, empty or valid http/https URL, <= 1000 chars)
+    //   - profilePicture / ProfilePicture: string (optional, empty or valid http/https URL, <= 2048 chars)
     //   - gender, dateOfBirth, country, countryCode, defaultAddressId: string (optional, bounded)
     //   - allowDataUsage: bool (optional)
     //   - fcmToken, deviceToken: string (optional, <= 500 chars)
@@ -51,8 +51,13 @@ service cloud.firestore {
     //   Written by Cloud Functions (Admin SDK) for shipper refunds; read-only for owner & admin.
     //
     // Collection: drivers/{driverId}
-    //   Strictly owner-only + admin-only read (contains PII, IDs, commission balances).
     //   Subcollections: trucks, fleet_drivers, notifications, payment_methods, transactions, cancelled_trips
+    //   - fleet_drivers fields: id, companyId, fullName, phoneNumber, licenseNumber, licenseClass,
+    //     status ('available'|'on_trip'|'off_duty'), pin (4..8), pinHash (optional scrypt hash),
+    //     profilePicture (optional URL or empty), assignedTruckId, assignedTruckPlate,
+    //     currentBookingId, rating, completedTrips, createdAt, updatedAt
+    //   - Company Drivers authenticate via `companyDriverLogin` custom token with claims:
+    //     { role: 'company_driver', companyId, fleetDriverId }.
     //   Note: Admin Panel also queries collectionGroup('transactions') and records manual commission_settlement entries.
     //
     // Collection: drivers_public/{driverId}
@@ -63,6 +68,7 @@ service cloud.firestore {
     //   Shipper creates in 'pending' state (requires verified + admin-approved shipper, unpaid initial state).
     //   Shipper can edit own unassigned 'pending' booking, attach documents, or sync verified Paystack payment mirror.
     //   Eligible verified drivers accept, update live GPS location, progress sequential geofenced stages, or release.
+    //   Company drivers (custom token role == 'company_driver') can read/update only their own assigned bookings (`assignedDriverId == token.fleetDriverId`).
     //   Authorized Admin staff can read, assign drivers, update status, or cancel.
     //   Subcollections: chats/{chatSessionId}, chats/{chatSessionId}/messages/{messageId}, messages/{messageId}
     //
@@ -105,6 +111,7 @@ service cloud.firestore {
       return !(u.get('status', 'active') in ['blocked', 'suspended', 'disabled']) &&
         (
           u.get('isSuperAdmin', false) == true ||
+          (u.get('adminType', null) is string && u.get('adminType', '') != '') ||
           u.get('role', '') in adminRoleList()
         );
     }
@@ -126,8 +133,8 @@ service cloud.firestore {
     function isAdmin() {
       let uPath = /databases/$(database)/documents/Users/$(request.auth.uid);
       return isAuthenticated() && (
-        request.auth.token.admin == true ||
-        request.auth.token.role == 'admin' ||
+        request.auth.token.get('admin', false) == true ||
+        request.auth.token.get('role', '') in ['admin', 'administrator', 'superadmin', 'super_admin'] ||
         (exists(uPath) && isActiveAdminUser(get(uPath).data))
       );
     }
@@ -135,8 +142,8 @@ service cloud.firestore {
     function isSuperAdmin() {
       let uPath = /databases/$(database)/documents/Users/$(request.auth.uid);
       return isAuthenticated() && (
-        request.auth.token.super_admin == true ||
-        request.auth.token.admin == true ||
+        request.auth.token.get('super_admin', false) == true ||
+        request.auth.token.get('admin', false) == true ||
         (exists(uPath) && isSuperAdminUser(get(uPath).data))
       );
     }
@@ -264,11 +271,11 @@ service cloud.firestore {
     }
 
     function isDocAdminApproved(doc) {
-      return doc.get('adminApprovalStatus', 'pending') in ['approved', 'Approved', 'APPROVED', 'active', 'Active', 'ACTIVE'] ||
+      return doc.get('adminApprovalStatus', 'pending') in ['approved', 'Approved', 'APPROVED'] ||
         doc.get('adminApproved', false) == true ||
-        doc.get('kycAdminApprovalStatus', 'pending') in ['approved', 'Approved', 'APPROVED', 'active', 'Active', 'ACTIVE'] ||
+        doc.get('kycAdminApprovalStatus', 'pending') in ['approved', 'Approved', 'APPROVED'] ||
         doc.get('kycAdminApproved', false) == true ||
-        doc.get('kybAdminApprovalStatus', 'pending') in ['approved', 'Approved', 'APPROVED', 'active', 'Active', 'ACTIVE'] ||
+        doc.get('kybAdminApprovalStatus', 'pending') in ['approved', 'Approved', 'APPROVED'] ||
         doc.get('kybAdminApproved', false) == true;
     }
 
@@ -302,59 +309,68 @@ service cloud.firestore {
         clearAndActive;
     }
 
+    function isShipperDocEligible(u) {
+      let approvedValues = ['Approved', 'approved', 'APPROVED', 'Verified', 'verified', 'VERIFIED', 'active', 'Active', 'ACTIVE'];
+      let verified =
+        u.get('diditVerified', false) == true ||
+        u.get('isVerified', false) == true ||
+        u.get('kybVerified', false) == true ||
+        u.get('kycVerified', false) == true ||
+        u.get('diditStatus', '') in approvedValues ||
+        u.get('kybStatus', '') in approvedValues ||
+        u.get('kycStatus', '') in approvedValues ||
+        u.get('verificationStatus', '') in approvedValues ||
+        u.get('verification_status', '') in approvedValues;
+      let approved =
+        u.get('adminApproved', false) == true ||
+        u.get('kybAdminApproved', false) == true ||
+        u.get('kycAdminApproved', false) == true ||
+        u.get('adminApprovalStatus', '') in approvedValues ||
+        u.get('kybAdminApprovalStatus', '') in approvedValues ||
+        u.get('kycAdminApprovalStatus', '') in approvedValues;
+
+      return verified &&
+        approved &&
+        u.get('deletionRequested', false) != true &&
+        !(u.get('status', 'active') in ['blocked', 'suspended', 'disabled', 'Blocked', 'Suspended', 'Disabled']);
+    }
+
     // Checks if the authenticated shipper has completed Didit KYC/KYB verification
     // and received Admin Operations approval for their active profile track.
     function isEligibleVerifiedShipper() {
-      let uid = request.auth.uid;
-      let uPath = /databases/$(database)/documents/Users/$(uid);
-      let u = get(uPath).data;
-      let isBiz = u.get('accountType', 'individual') in ['business', 'Business', 'BUSINESS'] || u.get('role', 'user') in ['agent', 'business_shipper'];
-      let trackVerified = isBiz
-        ? (
-            u.get('kybVerified', false) == true ||
-            u.get('kybStatus', 'Not Started') in ['Approved', 'approved', 'APPROVED'] ||
-            u.get('diditVerified', false) == true ||
-            u.get('isVerified', false) == true ||
-            u.get('diditStatus', 'Not Started') in ['Approved', 'approved', 'APPROVED'] ||
-            u.get('verificationStatus', 'unverified') in ['approved', 'Approved', 'APPROVED'] ||
-            u.get('verification_status', 'unverified') in ['approved', 'Approved', 'APPROVED']
-          )
-        : (
-            u.get('kycVerified', false) == true ||
-            u.get('kycStatus', 'Not Started') in ['Approved', 'approved', 'APPROVED'] ||
-            u.get('diditVerified', false) == true ||
-            u.get('isVerified', false) == true ||
-            u.get('diditStatus', 'Not Started') in ['Approved', 'approved', 'APPROVED'] ||
-            u.get('verificationStatus', 'unverified') in ['approved', 'Approved', 'APPROVED'] ||
-            u.get('verification_status', 'unverified') in ['approved', 'Approved', 'APPROVED']
-          );
-      let trackApproved = isBiz
-        ? (
-            u.get('kybAdminApprovalStatus', 'pending') in ['approved', 'Approved', 'APPROVED'] ||
-            u.get('kybAdminApproved', false) == true ||
-            u.get('adminApprovalStatus', 'pending') in ['approved', 'Approved', 'APPROVED'] ||
-            u.get('adminApproved', false) == true
-          )
-        : (
-            u.get('kycAdminApprovalStatus', 'pending') in ['approved', 'Approved', 'APPROVED'] ||
-            u.get('kycAdminApproved', false) == true ||
-            u.get('adminApprovalStatus', 'pending') in ['approved', 'Approved', 'APPROVED'] ||
-            u.get('adminApproved', false) == true
-          );
-
+      let uPath = /databases/$(database)/documents/Users/$(request.auth.uid);
       return isAuthenticated() &&
         exists(uPath) &&
-        trackVerified &&
-        trackApproved &&
-        u.get('deletionRequested', false) != true &&
-        !(u.get('status', 'active') in ['blocked', 'suspended', 'disabled']);
+        isShipperDocEligible(get(uPath).data);
     }
 
     function isBusinessFleetOwner(companyId) {
       let dPath = /databases/$(database)/documents/drivers/$(companyId);
       return isOwner(companyId) &&
-        exists(dPath) &&
-        get(dPath).data.get('accountType', 'individual') in ['business', 'Business', 'BUSINESS'];
+        exists(dPath) && (
+          get(dPath).data.get('accountType', 'individual') in ['business', 'Business', 'BUSINESS'] ||
+          get(dPath).data.get('role', '') in ['business_driver', 'business', 'company']
+        );
+    }
+
+    // Server-signed Custom Token helpers for Company Drivers (minted by companyDriverLogin)
+    function isCompanyDriverOf(companyId) {
+      return isAuthenticated() &&
+        request.auth.token.get('role', '') == 'company_driver' &&
+        request.auth.token.get('companyId', '') == companyId &&
+        request.auth.token.get('fleetDriverId', '') != '';
+    }
+
+    function isSelfCompanyDriver(companyId, fleetDriverId) {
+      return isCompanyDriverOf(companyId) &&
+        request.auth.token.get('fleetDriverId', '') == fleetDriverId;
+    }
+
+    function isAssignedCompanyDriver(b) {
+      return isAuthenticated() &&
+        request.auth.token.get('role', '') == 'company_driver' &&
+        request.auth.token.get('fleetDriverId', '') != '' &&
+        b.get('assignedDriverId', '') == request.auth.token.get('fleetDriverId', '');
     }
 
     // =========================================================================
@@ -520,6 +536,9 @@ service cloud.firestore {
     function isValidSafeProfileSelfUpdate() {
       let next = request.resource.data;
       let changed = next.diff(resource.data).affectedKeys();
+      let pp = next.get('profilePicture', null);
+      let ppUpper = next.get('ProfilePicture', null);
+      let loc = next.get('currentLocation', null);
       return changed.hasOnly([
           'profilePicture', 'ProfilePicture',
           'fcmToken', 'deviceToken',
@@ -527,11 +546,11 @@ service cloud.firestore {
           'isOnline', 'lastSeen', 'lastUpdated', 'updatedAt',
           'notificationPreferences'
         ]) &&
-        (!('profilePicture' in changed) || next.profilePicture == null || next.profilePicture == '' || (isValidUrl(next.profilePicture) && next.profilePicture.size() <= 2048)) &&
-        (!('ProfilePicture' in changed) || next.ProfilePicture == null || next.ProfilePicture == '' || (isValidUrl(next.ProfilePicture) && next.ProfilePicture.size() <= 2048)) &&
+        (!('profilePicture' in changed) || pp == null || pp == '' || (isValidUrl(pp) && pp.size() <= 2048)) &&
+        (!('ProfilePicture' in changed) || ppUpper == null || ppUpper == '' || (isValidUrl(ppUpper) && ppUpper.size() <= 2048)) &&
         (!('fcmToken' in changed) || isOptionalString(next, 'fcmToken', 0, 500)) &&
         (!('deviceToken' in changed) || isOptionalString(next, 'deviceToken', 0, 500)) &&
-        (!('currentLocation' in changed) || next.currentLocation == null || next.currentLocation is latlng) &&
+        (!('currentLocation' in changed) || loc == null || loc is latlng) &&
         (!('heading' in changed) || isOptionalNum(next, 'heading', -360, 360)) &&
         (!('bearing' in changed) || isOptionalNum(next, 'bearing', -360, 360)) &&
         (!('isOnline' in changed) || isOptionalBool(next, 'isOnline')) &&
@@ -554,16 +573,16 @@ service cloud.firestore {
         (!('Username' in changed) || isOptionalString(next, 'Username', 0, 80)) &&
         (!('fullName' in changed) || isOptionalString(next, 'fullName', 0, 160)) &&
         (!('name' in changed) || isOptionalString(next, 'name', 0, 160)) &&
-        (!('email' in changed) || next.email == null || next.email == '' || isValidEmail(next.email)) &&
-        (!('Email' in changed) || next.Email == null || next.Email == '' || isValidEmail(next.Email)) &&
+        (!('email' in changed) || next.get('email', null) == null || next.get('email', '') == '' || isValidEmail(next.email)) &&
+        (!('Email' in changed) || next.get('Email', null) == null || next.get('Email', '') == '' || isValidEmail(next.Email)) &&
         (!('phoneNumber' in changed) || isOptionalString(next, 'phoneNumber', 0, 30)) &&
         (!('PhoneNumber' in changed) || isOptionalString(next, 'PhoneNumber', 0, 30)) &&
         (!('phone' in changed) || isOptionalString(next, 'phone', 0, 30)) &&
         (!('role' in changed) || next.role in ['driver', 'business_driver']) &&
         (!('accountType' in changed) || next.accountType in ['individual', 'business']) &&
         (!('status' in changed) || next.status in ['online', 'offline', 'busy', 'pending', 'suspended']) &&
-        (!('profilePicture' in changed) || next.profilePicture == null || next.profilePicture == '' || (isValidUrl(next.profilePicture) && next.profilePicture.size() <= 2048)) &&
-        (!('ProfilePicture' in changed) || next.ProfilePicture == null || next.ProfilePicture == '' || (isValidUrl(next.ProfilePicture) && next.ProfilePicture.size() <= 2048)) &&
+        (!('profilePicture' in changed) || next.get('profilePicture', null) == null || next.get('profilePicture', '') == '' || (isValidUrl(next.profilePicture) && next.profilePicture.size() <= 2048)) &&
+        (!('ProfilePicture' in changed) || next.get('ProfilePicture', null) == null || next.get('ProfilePicture', '') == '' || (isValidUrl(next.ProfilePicture) && next.ProfilePicture.size() <= 2048)) &&
         (!('vehicleType' in changed) || isOptionalString(next, 'vehicleType', 0, 80)) &&
         (!('truckType' in changed) || isOptionalString(next, 'truckType', 0, 80)) &&
         (!('vehicleModel' in changed) || isOptionalString(next, 'vehicleModel', 0, 120)) &&
@@ -571,7 +590,7 @@ service cloud.firestore {
         (!('licenseNumber' in changed) || isOptionalString(next, 'licenseNumber', 0, 60)) &&
         (!('license_number' in changed) || isOptionalString(next, 'license_number', 0, 60)) &&
         (!('driverLicense' in changed) || isOptionalString(next, 'driverLicense', 0, 60)) &&
-        (!('currentLocation' in changed) || next.currentLocation == null || next.currentLocation is latlng) &&
+        (!('currentLocation' in changed) || next.get('currentLocation', null) == null || next.currentLocation is latlng) &&
         (!('heading' in changed) || isOptionalNum(next, 'heading', -360, 360)) &&
         (!('bearing' in changed) || isOptionalNum(next, 'bearing', -360, 360)) &&
         (!('companyName' in changed) || isOptionalString(next, 'companyName', 0, 150)) &&
@@ -636,6 +655,30 @@ service cloud.firestore {
         (prevOwed - nextOwed) <= (nextPaid - prevPaid) + 0.05 &&
         (nextOwed <= 0.005 || next.get('isCommissionBlocked', false) == true);
       return isAccrual || isSettlement;
+    }
+
+    // Tightly scoped accrual-only update when a Company Driver completes a delivery
+    // for their parent fleet company (cannot lower commissionOwed or touch any non-ledger fields).
+    function isValidCompanyDriverTripCompletionAccrual() {
+      let prev = resource.data;
+      let next = request.resource.data;
+      let changed = next.diff(prev).affectedKeys();
+      let prevOwed = (prev.get('commissionOwed', 0) is number) ? prev.get('commissionOwed', 0) : 0;
+      let nextOwed = (next.get('commissionOwed', 0) is number) ? next.get('commissionOwed', 0) : 0;
+      let prevGross = (prev.get('totalGrossEarnings', 0) is number) ? prev.get('totalGrossEarnings', 0) : 0;
+      let nextGross = (next.get('totalGrossEarnings', 0) is number) ? next.get('totalGrossEarnings', 0) : 0;
+      let prevTrips = (prev.get('completedTripsCount', 0) is int) ? prev.get('completedTripsCount', 0) : 0;
+      let nextTrips = (next.get('completedTripsCount', 0) is int) ? next.get('completedTripsCount', 0) : 0;
+      return changed.hasOnly([
+          'commissionOwed', 'totalGrossEarnings', 'completedTripsCount',
+          'isCommissionBlocked', 'lastTripCompletedAt'
+        ]) &&
+        nextOwed is number && nextOwed >= prevOwed && nextOwed <= 10000000 &&
+        nextGross is number && nextGross >= prevGross && nextGross <= 100000000 &&
+        nextTrips is int && nextTrips == prevTrips + 1 &&
+        isOptionalBool(next, 'isCommissionBlocked') &&
+        (nextOwed <= 0.005 || next.get('isCommissionBlocked', false) == true) &&
+        isOptionalTimestamp(next, 'lastTripCompletedAt');
     }
 
     function isValidDriverDiditChange(prev, next) {
@@ -901,7 +944,7 @@ service cloud.firestore {
       let next = request.resource.data;
       let changed = next.diff(resource.data).affectedKeys();
       return changed.hasOnly(allowedNonDriverUserKeys()) &&
-        (!('id' in changed) || next.id == docId) &&
+        (!('id' in changed) || next.get('id', docId) == docId) &&
         (!('role' in changed) || next.role in ['user', 'client', 'shipper', 'owner', 'business_shipper', 'agent', 'driver', 'business_driver']) &&
         (!('accountType' in changed) || next.accountType in ['individual', 'business']) &&
         (!('status' in changed) || next.status in ['online', 'offline', 'busy', 'active', 'blocked', 'suspended', 'disabled']) &&
@@ -913,12 +956,12 @@ service cloud.firestore {
         (!('LastName' in changed) || isOptionalString(next, 'LastName', 0, 80)) &&
         (!('username' in changed) || isOptionalString(next, 'username', 0, 80)) &&
         (!('Username' in changed) || isOptionalString(next, 'Username', 0, 80)) &&
-        (!('email' in changed) || next.email == null || next.email == '' || isValidEmail(next.email)) &&
-        (!('Email' in changed) || next.Email == null || next.Email == '' || isValidEmail(next.Email)) &&
+        (!('email' in changed) || next.get('email', null) == null || next.get('email', '') == '' || isValidEmail(next.email)) &&
+        (!('Email' in changed) || next.get('Email', null) == null || next.get('Email', '') == '' || isValidEmail(next.Email)) &&
         (!('phoneNumber' in changed) || isOptionalString(next, 'phoneNumber', 0, 30)) &&
         (!('PhoneNumber' in changed) || isOptionalString(next, 'PhoneNumber', 0, 30)) &&
-        (!('profilePicture' in changed) || next.profilePicture == null || next.profilePicture == '' || (isValidUrl(next.profilePicture) && next.profilePicture.size() <= 2048)) &&
-        (!('ProfilePicture' in changed) || next.ProfilePicture == null || next.ProfilePicture == '' || (isValidUrl(next.ProfilePicture) && next.ProfilePicture.size() <= 2048)) &&
+        (!('profilePicture' in changed) || next.get('profilePicture', null) == null || next.get('profilePicture', '') == '' || (isValidUrl(next.profilePicture) && next.profilePicture.size() <= 2048)) &&
+        (!('ProfilePicture' in changed) || next.get('ProfilePicture', null) == null || next.get('ProfilePicture', '') == '' || (isValidUrl(next.ProfilePicture) && next.ProfilePicture.size() <= 2048)) &&
         (!('gender' in changed) || isOptionalString(next, 'gender', 0, 30)) &&
         (!('dateOfBirth' in changed) || isOptionalString(next, 'dateOfBirth', 0, 30)) &&
         (!('country' in changed) || isOptionalString(next, 'country', 0, 80)) &&
@@ -931,7 +974,7 @@ service cloud.firestore {
         (!('vehicleType' in changed) || isOptionalString(next, 'vehicleType', 0, 80)) &&
         (!('vehicleModel' in changed) || isOptionalString(next, 'vehicleModel', 0, 120)) &&
         (!('licensePlate' in changed) || isOptionalString(next, 'licensePlate', 0, 40)) &&
-        (!('currentLocation' in changed) || next.currentLocation == null || next.currentLocation is latlng) &&
+        (!('currentLocation' in changed) || next.get('currentLocation', null) == null || next.currentLocation is latlng) &&
         (!('companyName' in changed) || isOptionalString(next, 'companyName', 0, 150)) &&
         (!('registrationNumber' in changed) || isOptionalString(next, 'registrationNumber', 0, 80)) &&
         (!('businessRegistrationNumber' in changed) || isOptionalString(next, 'businessRegistrationNumber', 0, 80)) &&
@@ -1010,21 +1053,25 @@ service cloud.firestore {
     }
 
     function isValidNonDriverAdminApprovalChange(prev, next) {
-      return (!(next.get('kycAdminApprovalStatus', 'pending') in ['approved', 'Approved', 'APPROVED']) || (prev.get('kycAdminApprovalStatus', 'pending') in ['approved', 'Approved', 'APPROVED'])) &&
-        (!(next.get('kybAdminApprovalStatus', 'pending') in ['approved', 'Approved', 'APPROVED']) || (prev.get('kybAdminApprovalStatus', 'pending') in ['approved', 'Approved', 'APPROVED'])) &&
-        (next.get('kycAdminApproved', false) != true || prev.get('kycAdminApproved', false) == true) &&
-        (next.get('kybAdminApproved', false) != true || prev.get('kybAdminApproved', false) == true) &&
+      let prevKybApproved = prev.get('kybAdminApprovalStatus', 'pending') in ['approved', 'Approved', 'APPROVED'] ||
+        prev.get('kybAdminApproved', false) == true;
+      let prevKycApproved = prev.get('kycAdminApprovalStatus', 'pending') in ['approved', 'Approved', 'APPROVED'] ||
+        prev.get('kycAdminApproved', false) == true;
+      return (!(next.get('kycAdminApprovalStatus', 'pending') in ['approved', 'Approved', 'APPROVED']) || prevKycApproved) &&
+        (!(next.get('kybAdminApprovalStatus', 'pending') in ['approved', 'Approved', 'APPROVED']) || prevKybApproved) &&
+        (next.get('kycAdminApproved', false) != true || prevKycApproved) &&
+        (next.get('kybAdminApproved', false) != true || prevKybApproved) &&
         (
           !(next.get('adminApprovalStatus', 'pending') in ['approved', 'Approved', 'APPROVED']) ||
           (prev.get('adminApprovalStatus', 'pending') in ['approved', 'Approved', 'APPROVED']) ||
-          (next.get('accountType', 'individual') == 'business' && prev.get('kybAdminApprovalStatus', 'pending') in ['approved', 'Approved', 'APPROVED']) ||
-          (next.get('accountType', 'individual') == 'individual' && prev.get('kycAdminApprovalStatus', 'pending') in ['approved', 'Approved', 'APPROVED'])
+          (next.get('accountType', 'individual') == 'business' && prevKybApproved) ||
+          (next.get('accountType', 'individual') == 'individual' && prevKycApproved)
         ) &&
         (
           next.get('adminApproved', false) != true ||
           prev.get('adminApproved', false) == true ||
-          (next.get('accountType', 'individual') == 'business' && prev.get('kybAdminApprovalStatus', 'pending') in ['approved', 'Approved', 'APPROVED']) ||
-          (next.get('accountType', 'individual') == 'individual' && prev.get('kycAdminApprovalStatus', 'pending') in ['approved', 'Approved', 'APPROVED'])
+          (next.get('accountType', 'individual') == 'business' && prevKybApproved) ||
+          (next.get('accountType', 'individual') == 'individual' && prevKycApproved)
         );
     }
 
@@ -1076,7 +1123,7 @@ service cloud.firestore {
       let changed = next.diff(resource.data).affectedKeys();
       let noSelfLockout = userId != request.auth.uid || (
         !(next.get('status', 'active') in ['blocked', 'suspended', 'disabled']) &&
-        next.get('isSuperAdmin', false) == true
+        isSuperAdminUser(next)
       );
       return noSelfLockout &&
         changed.size() > 0 &&
@@ -1140,16 +1187,22 @@ service cloud.firestore {
 
     function isValidUserNotification(data) {
       return hasOnlyAllowedFields(data, [
-          'id', 'title', 'body', 'message', 'type', 'timestamp', 'isRead', 'targetId', 'createdAt'
+          'id', 'title', 'body', 'message', 'type', 'timestamp', 'isRead', 'targetId', 'bookingId', 'createdAt'
         ]) &&
         hasRequiredFields(data, ['title', 'type', 'isRead']) &&
         isOptionalString(data, 'id', 0, 128) &&
         isValidString(data.title, 1, 160) &&
         isOptionalString(data, 'body', 0, 1000) &&
         isOptionalString(data, 'message', 0, 1000) &&
-        data.type in ['general', 'order', 'booking', 'job', 'payment', 'earnings', 'promotion', 'security', 'chat', 'system', 'geofence'] &&
+        data.type in [
+          'general', 'order', 'booking', 'job', 'payment', 'earnings',
+          'promotion', 'security', 'chat', 'system', 'geofence',
+          'booking_payment_due', 'booking_paid', 'shipper_refund', 'refund',
+          'driver_cancelled_booking', 'kyc', 'kyb', 'verification', 'delivery', 'pod'
+        ] &&
         data.isRead is bool &&
         isOptionalString(data, 'targetId', 0, 128) &&
+        isOptionalString(data, 'bookingId', 0, 128) &&
         isOptionalTimestampOrDateString(data, 'timestamp') &&
         isOptionalTimestamp(data, 'createdAt');
     }
@@ -1184,7 +1237,8 @@ service cloud.firestore {
     function isValidFleetDriver(data, companyId) {
       return hasOnlyAllowedFields(data, [
           'id', 'companyId', 'fullName', 'phoneNumber', 'licenseNumber', 'licenseClass',
-          'status', 'pin', 'assignedTruckId', 'assignedTruckPlate', 'currentBookingId',
+          'status', 'pin', 'pinHash', 'profilePicture',
+          'assignedTruckId', 'assignedTruckPlate', 'currentBookingId',
           'rating', 'completedTrips', 'createdAt', 'updatedAt'
         ]) &&
         hasRequiredFields(data, ['id', 'companyId', 'fullName', 'phoneNumber', 'status', 'pin']) &&
@@ -1196,6 +1250,12 @@ service cloud.firestore {
         isOptionalString(data, 'licenseClass', 0, 100) &&
         data.status in ['available', 'on_trip', 'off_duty'] &&
         isValidString(data.pin, 4, 8) &&
+        isOptionalString(data, 'pinHash', 0, 300) &&
+        (
+          !('profilePicture' in data) || data.profilePicture == null ||
+          data.profilePicture == '' ||
+          (isValidUrl(data.profilePicture) && data.profilePicture.size() <= 2048)
+        ) &&
         isOptionalString(data, 'assignedTruckId', 0, 128) &&
         isOptionalString(data, 'assignedTruckPlate', 0, 30) &&
         isOptionalString(data, 'currentBookingId', 0, 128) &&
@@ -1203,6 +1263,37 @@ service cloud.firestore {
         (!('completedTrips' in data) || (data.completedTrips is int && data.completedTrips >= 0)) &&
         isOptionalTimestamp(data, 'createdAt') &&
         isOptionalTimestamp(data, 'updatedAt');
+    }
+
+    function isValidCompanyDriverFleetTruckRelease(companyId) {
+      let prev = resource.data;
+      let next = request.resource.data;
+      let changed = next.diff(prev).affectedKeys();
+      return isValidFleetTruck(next, companyId) &&
+        changed.hasOnly(['status', 'currentBookingId', 'updatedAt']) &&
+        next.status == 'available' &&
+        (!('currentBookingId' in next) || next.currentBookingId == null || next.currentBookingId == '') &&
+        areImmutableFieldsUnchanged([
+          'id', 'companyId', 'truckName', 'licensePlate', 'truckType', 'truckModel',
+          'capacity', 'assignedDriverId', 'assignedDriverName', 'assignedDriverPhone', 'createdAt'
+        ]);
+    }
+
+    function isValidCompanyDriverFleetDriverRelease(companyId) {
+      let prev = resource.data;
+      let next = request.resource.data;
+      let changed = next.diff(prev).affectedKeys();
+      let prevTrips = (prev.get('completedTrips', 0) is int) ? prev.get('completedTrips', 0) : 0;
+      let nextTrips = (next.get('completedTrips', 0) is int) ? next.get('completedTrips', 0) : 0;
+      return isValidFleetDriver(next, companyId) &&
+        changed.hasOnly(['status', 'currentBookingId', 'completedTrips', 'updatedAt']) &&
+        next.status == 'available' &&
+        (!('currentBookingId' in next) || next.currentBookingId == null || next.currentBookingId == '') &&
+        (nextTrips == prevTrips || nextTrips == prevTrips + 1) &&
+        areImmutableFieldsUnchanged([
+          'id', 'companyId', 'fullName', 'phoneNumber', 'licenseNumber', 'licenseClass',
+          'pin', 'pinHash', 'profilePicture', 'assignedTruckId', 'assignedTruckPlate', 'rating', 'createdAt'
+        ]);
     }
 
     function isValidNotification(data) {
@@ -1501,7 +1592,7 @@ service cloud.firestore {
     // =========================================================================
 
     function isBookingOpenStatus(b) {
-      return b.get('status', '') in [
+      return b.get('status', 'pending') in [
         'pending', 'available', 'open', 'unassigned',
         'Pending', 'Available', 'Open', 'Unassigned',
         'PENDING', 'AVAILABLE'
@@ -1510,9 +1601,10 @@ service cloud.firestore {
 
     function isBookingUnassigned(b) {
       return isBookingOpenStatus(b) &&
-        (!('driverId' in b) || b.get('driverId', null) == null || b.get('driverId', '') in ['', 'null']) &&
-        (!('assignedDriverId' in b) || b.get('assignedDriverId', null) == null || b.get('assignedDriverId', '') in ['', 'null']) &&
-        (!('driver_id' in b) || b.get('driver_id', null) == null || b.get('driver_id', '') in ['', 'null']);
+        (b.get('driverId', null) == null || b.get('driverId', '') == '' || b.get('driverId', '') == 'null') &&
+        (b.get('driver_id', null) == null || b.get('driver_id', '') == '' || b.get('driver_id', '') == 'null') &&
+        (b.get('assignedDriverId', null) == null || b.get('assignedDriverId', '') == '' || b.get('assignedDriverId', '') == 'null') &&
+        (b.get('companyId', null) == null || b.get('companyId', '') == '' || b.get('companyId', '') == 'null');
     }
 
     function isAssignedDriverOrCompany(b) {
@@ -1520,7 +1612,8 @@ service cloud.firestore {
         b.get('driverId', '') == request.auth.uid ||
         b.get('driver_id', '') == request.auth.uid ||
         b.get('companyId', '') == request.auth.uid ||
-        b.get('assignedDriverId', '') == request.auth.uid
+        b.get('assignedDriverId', '') == request.auth.uid ||
+        isAssignedCompanyDriver(b)
       );
     }
 
@@ -1531,6 +1624,9 @@ service cloud.firestore {
         'status', 'timestamp', 'documents', 'truckType', 'price',
         'pickupAddress', 'dropoffAddress', 'weight', 'distance',
         'pickupLocation', 'dropoffLocation',
+        'pickupLat', 'pickupLng', 'dropoffLat', 'dropoffLng',
+        'pickup_lat', 'pickup_lng', 'dropoff_lat', 'dropoff_lng',
+        'pickup_location', 'dropoff_location',
         'isFragile', 'isInsured', 'requiresLoadingAssistance', 'isHazardous',
         'tripType', 'roundTripLegMode', 'journeyCategory',
         'containerDeckSurcharge', 'emptyReturnDiscount', 'excessWeightFee',
@@ -1540,8 +1636,14 @@ service cloud.firestore {
         'paymentStatus', 'paidOnline', 'paymentReference', 'paymentChannel',
         'paymentNetwork', 'paymentPhone', 'paidAmountGhs', 'paidAmountUsd',
         'paidByUserId', 'paidAt', 'driverPayoutStatus',
-        'driverId', 'driverName', 'driverPhone', 'driverImage', 'driverProfilePicture', 'vehiclePlate', 'vehicleModel', 'driverRating',
-        'chatSessionId', 'inventory', 'stops', 'updatedAt', 'createdAt',
+        'driverId', 'driver_id', 'assignedDriverId', 'assignedTruckId',
+        'companyId', 'companyName', 'driverName', 'driverPhone',
+        'driverImage', 'driverProfilePicture', 'driverPhotoUrl',
+        'vehiclePlate', 'vehicleModel', 'driverRating',
+        'driverLocation', 'driverHeading', 'driverBearing', 'lastUpdated',
+        'chatSessionId', 'inventory', 'stops', 'updatedAt', 'createdAt', 'createdAtMs',
+        'completedAt', 'cancelledAt', 'commissionFee', 'platformCommissionPercent',
+        'driverNetPayout', 'driverPayout',
         // Preserved server/driver audit fields when editing an existing released pending booking
         'lastDriverCancelledAt', 'driverCancellationCount', 'driver',
         'refundStatus', 'refundReference', 'refundAmountUsd', 'refundAmountGhs',
@@ -1551,106 +1653,82 @@ service cloud.firestore {
 
     function isValidShipperBookingPayload(data) {
       return hasOnlyAllowedFields(data, allowedShipperBookingKeys()) &&
-        hasRequiredFields(data, ['userId', 'status']) &&
-        data.userId == request.auth.uid &&
-        isOptionalString(data, 'id', 0, 128) &&
-        isOptionalString(data, 'bookingId', 0, 80) &&
-        isOptionalString(data, 'cargoType', 0, 100) &&
-        isOptionalString(data, 'containerSize', 0, 60) &&
-        isOptionalString(data, 'containerStatus', 0, 40) &&
-        isOptionalString(data, 'loadDescription', 0, 1000) &&
-        isOptionalString(data, 'senderName', 0, 120) &&
-        isOptionalString(data, 'senderPhone', 0, 30) &&
-        isOptionalString(data, 'receiverName', 0, 120) &&
-        isOptionalString(data, 'receiverPhone', 0, 30) &&
-        isOptionalString(data, 'truckType', 0, 100) &&
-        isOptionalString(data, 'pickupAddress', 0, 300) &&
-        isOptionalString(data, 'dropoffAddress', 0, 300) &&
-        isOptionalNum(data, 'price', 0, 10000000) &&
-        isOptionalNum(data, 'distance', 0, 100000) &&
-        isOptionalNum(data, 'weight', 0, 1000000) &&
-        (!('pickupLocation' in data) || data.pickupLocation == null || data.pickupLocation is latlng) &&
-        (!('dropoffLocation' in data) || data.dropoffLocation == null || data.dropoffLocation is latlng) &&
-        isOptionalBool(data, 'isFragile') &&
-        isOptionalBool(data, 'isInsured') &&
-        isOptionalBool(data, 'requiresLoadingAssistance') &&
-        isOptionalBool(data, 'isHazardous') &&
-        (!('tripType' in data) || data.tripType in ['single', 'round_trip']) &&
-        isOptionalString(data, 'roundTripLegMode', 0, 40) &&
-        isOptionalString(data, 'journeyCategory', 0, 80) &&
-        isOptionalNum(data, 'containerDeckSurcharge', 0, 10000000) &&
-        isOptionalNum(data, 'emptyReturnDiscount', 0, 10000000) &&
-        isOptionalNum(data, 'excessWeightFee', 0, 10000000) &&
-        isOptionalNum(data, 'specialSurcharges', 0, 10000000) &&
-        isOptionalNum(data, 'roadAllowance', 0, 10000000) &&
-        isOptionalNum(data, 'overnightAllowance', 0, 10000000) &&
-        isOptionalNum(data, 'fragileBonus', 0, 10000000) &&
-        isOptionalNum(data, 'loadingLaborFee', 0, 10000000) &&
-        isOptionalNum(data, 'driverEarnings', 0, 10000000) &&
-        isOptionalNum(data, 'platformFee', 0, 10000000) &&
-        isOptionalString(data, 'currency', 0, 15) &&
-        isOptionalNum(data, 'cargoValue', 0, 1000000000) &&
-        isOptionalString(data, 'paymentMethod', 0, 80) &&
-        isOptionalString(data, 'initialPaymentMethod', 0, 80) &&
-        isOptionalString(data, 'chatSessionId', 0, 160) &&
-        isOptionalTimestampOrDateString(data, 'timestamp') &&
-        isOptionalTimestampOrDateString(data, 'scheduledDate') &&
-        isOptionalTimestamp(data, 'updatedAt') &&
-        isOptionalTimestamp(data, 'createdAt') &&
-        (!('documents' in data) || (data.documents is list && data.documents.size() <= 20)) &&
-        (!('inventory' in data) || (data.inventory is list && data.inventory.size() <= 50)) &&
-        (!('stops' in data) || (data.stops is list && data.stops.size() <= 15));
+        data.get('userId', '') == request.auth.uid &&
+        data.get('status', '') is string &&
+        isOptionalString(data, 'bookingId', 0, 128) &&
+        isOptionalString(data, 'cargoType', 0, 150) &&
+        isOptionalString(data, 'loadDescription', 0, 4000) &&
+        isOptionalString(data, 'senderName', 0, 200) &&
+        isOptionalString(data, 'senderPhone', 0, 80) &&
+        isOptionalString(data, 'receiverName', 0, 200) &&
+        isOptionalString(data, 'receiverPhone', 0, 80) &&
+        isOptionalString(data, 'truckType', 0, 150) &&
+        isOptionalString(data, 'pickupAddress', 0, 1000) &&
+        isOptionalString(data, 'dropoffAddress', 0, 1000) &&
+        isOptionalNum(data, 'price', 0, 100000000) &&
+        isOptionalNum(data, 'distance', 0, 1000000) &&
+        isOptionalNum(data, 'weight', 0, 10000000) &&
+        (!('documents' in data) || data.documents == null || (data.documents is list && data.documents.size() <= 50)) &&
+        (!('inventory' in data) || data.inventory == null || (data.inventory is list && data.inventory.size() <= 100)) &&
+        (!('stops' in data) || data.stops == null || (data.stops is list && data.stops.size() <= 30));
     }
 
     function isValidShipperBookingCreate(data) {
       return isValidShipperBookingPayload(data) &&
-        data.status == 'pending' &&
+        data.get('status', 'pending') in ['pending', 'Pending', 'PENDING'] &&
         data.get('paidOnline', false) == false &&
-        data.get('paymentStatus', 'unpaid') == 'unpaid' &&
-        (!('paymentReference' in data) || data.paymentReference == null || data.paymentReference == '') &&
-        (!('paidAt' in data) || data.paidAt == null) &&
-        (!('paidAmountGhs' in data) || data.paidAmountGhs == null) &&
-        (!('paidAmountUsd' in data) || data.paidAmountUsd == null) &&
-        (!('paidByUserId' in data) || data.paidByUserId == null || data.paidByUserId == '') &&
-        (!('driverPayoutStatus' in data) || data.driverPayoutStatus == null || data.driverPayoutStatus == '') &&
-        (!('refundStatus' in data) || data.refundStatus == null || data.refundStatus == '') &&
-        (!('refundReference' in data) || data.refundReference == null || data.refundReference == '') &&
-        (!('refundedAt' in data) || data.refundedAt == null) &&
-        (!('chatSessionId' in data) || data.chatSessionId == null || data.chatSessionId == '') &&
-        (!('driverId' in data) || data.driverId == null || data.driverId == '') &&
-        (!('assignedDriverId' in data) || data.assignedDriverId == null || data.assignedDriverId == '') &&
-        (!('companyId' in data) || data.companyId == null || data.companyId == '');
+        data.get('paymentStatus', 'unpaid') in ['unpaid', 'Unpaid', 'UNPAID', 'pending', 'Pending', ''] &&
+        (data.get('paymentReference', null) == null || data.get('paymentReference', '') == '') &&
+        (data.get('paidAt', null) == null || data.get('paidAt', '') == '') &&
+        (data.get('paidAmountGhs', null) == null || data.get('paidAmountGhs', 0) == 0) &&
+        (data.get('paidAmountUsd', null) == null || data.get('paidAmountUsd', 0) == 0) &&
+        (data.get('paidByUserId', null) == null || data.get('paidByUserId', '') == '') &&
+        (data.get('driverPayoutStatus', null) == null || data.get('driverPayoutStatus', '') in ['', 'pending_delivery']) &&
+        (data.get('refundStatus', null) == null || data.get('refundStatus', '') in ['', 'none']) &&
+        (data.get('refundReference', null) == null || data.get('refundReference', '') == '') &&
+        (data.get('refundedAt', null) == null || data.get('refundedAt', '') == '') &&
+        (data.get('chatSessionId', null) == null || data.get('chatSessionId', '') == '') &&
+        (data.get('driverId', null) == null || data.get('driverId', '') == '') &&
+        (data.get('assignedDriverId', null) == null || data.get('assignedDriverId', '') == '') &&
+        (data.get('companyId', null) == null || data.get('companyId', '') == '');
     }
 
     function isValidShipperBookingEdit() {
       let prev = resource.data;
       let next = request.resource.data;
-      let protectedFields = [
-        'userId', 'status', 'paymentReference',
-        'paymentChannel', 'paymentNetwork', 'paymentPhone', 'paidAmountGhs',
-        'paidAmountUsd', 'paidByUserId', 'paidAt', 'driverPayoutStatus',
-        'refundStatus', 'refundReference', 'refundAmountUsd', 'refundAmountGhs',
-        'refundMethod', 'refundAccount', 'refundAccountName', 'refundFailureReason', 'refundedAt',
-        'lastDriverCancelledAt', 'driverCancellationCount', 'createdAt'
-      ];
       return prev.get('userId', '') == request.auth.uid &&
-        isEligibleVerifiedShipper() &&
-        isBookingUnassigned(prev) &&
-        prev.status == 'pending' &&
-        next.status == 'pending' &&
+        next.get('userId', '') == request.auth.uid &&
+        (isEligibleVerifiedShipper() || isAdmin()) &&
+        isBookingOpenStatus(prev) &&
+        (prev.get('driverId', null) == null || prev.get('driverId', '') == '' || prev.get('driverId', '') == 'null') &&
+        (prev.get('companyId', null) == null || prev.get('companyId', '') == '' || prev.get('companyId', '') == 'null') &&
         prev.get('paidOnline', false) == false &&
         next.get('paidOnline', false) == false &&
-        prev.get('paymentStatus', 'unpaid') == 'unpaid' &&
-        next.get('paymentStatus', 'unpaid') == 'unpaid' &&
-        next.get('driverId', null) == null &&
-        next.get('driverName', null) == null &&
-        next.get('driverPhone', null) == null &&
-        next.get('vehiclePlate', null) == null &&
-        next.get('vehicleModel', null) == null &&
-        (next.get('chatSessionId', null) == null || next.get('chatSessionId', '') == '') &&
-        (next.get('driverRating', null) == null || next.get('driverRating', 0) == 0) &&
-        isValidShipperBookingPayload(next) &&
-        areImmutableFieldsUnchanged(protectedFields);
+        isBookingOpenStatus(next) &&
+        (next.get('driverId', null) == null || next.get('driverId', '') == '') &&
+        (next.get('driver_id', null) == null || next.get('driver_id', '') == '') &&
+        (next.get('assignedDriverId', null) == null || next.get('assignedDriverId', '') == '') &&
+        (next.get('companyId', null) == null || next.get('companyId', '') == '') &&
+        (next.get('paymentReference', null) == null || next.get('paymentReference', '') == '') &&
+        (next.get('paidAmountGhs', null) == null || next.get('paidAmountGhs', 0) == 0) &&
+        (next.get('paidAmountUsd', null) == null || next.get('paidAmountUsd', 0) == 0) &&
+        (next.get('paidByUserId', null) == null || next.get('paidByUserId', '') == '') &&
+        isOptionalString(next, 'bookingId', 0, 128) &&
+        isOptionalString(next, 'cargoType', 0, 150) &&
+        isOptionalString(next, 'loadDescription', 0, 4000) &&
+        isOptionalString(next, 'senderName', 0, 200) &&
+        isOptionalString(next, 'senderPhone', 0, 80) &&
+        isOptionalString(next, 'receiverName', 0, 200) &&
+        isOptionalString(next, 'receiverPhone', 0, 80) &&
+        isOptionalString(next, 'truckType', 0, 150) &&
+        isOptionalString(next, 'pickupAddress', 0, 1000) &&
+        isOptionalString(next, 'dropoffAddress', 0, 1000) &&
+        isOptionalNum(next, 'price', 0, 100000000) &&
+        isOptionalNum(next, 'distance', 0, 1000000) &&
+        isOptionalNum(next, 'weight', 0, 10000000) &&
+        (!('documents' in next) || next.documents == null || (next.documents is list && next.documents.size() <= 50)) &&
+        (!('inventory' in next) || next.inventory == null || (next.inventory is list && next.inventory.size() <= 100)) &&
+        (!('stops' in next) || next.stops == null || (next.stops is list && next.stops.size() <= 30));
     }
 
     function isValidShipperBookingDocumentsUpdate() {
@@ -1735,8 +1813,8 @@ service cloud.firestore {
         next.get('driver_id', request.auth.uid) == request.auth.uid &&
         isOptionalString(next, 'driverName', 0, 120) &&
         isOptionalString(next, 'driverPhone', 0, 50) &&
-        isOptionalString(next, 'driverImage', 0, 5000) &&
-        isOptionalString(next, 'driverProfilePicture', 0, 5000) &&
+        isOptionalString(next, 'driverImage', 0, 2048) &&
+        isOptionalString(next, 'driverProfilePicture', 0, 2048) &&
         isOptionalString(next, 'vehiclePlate', 0, 50) &&
         isOptionalString(next, 'vehicleModel', 0, 120) &&
         isOptionalString(next, 'truckType', 0, 100) &&
@@ -1968,8 +2046,8 @@ service cloud.firestore {
         (!changed.hasAny(['driverId']) || isOptionalString(next, 'driverId', 0, 128)) &&
         (!changed.hasAny(['driverName']) || isOptionalString(next, 'driverName', 0, 120)) &&
         (!changed.hasAny(['driverPhone']) || isOptionalString(next, 'driverPhone', 0, 30)) &&
-        (!changed.hasAny(['driverImage']) || isOptionalString(next, 'driverImage', 0, 5000)) &&
-        (!changed.hasAny(['driverProfilePicture']) || isOptionalString(next, 'driverProfilePicture', 0, 5000)) &&
+        (!changed.hasAny(['driverImage']) || isOptionalString(next, 'driverImage', 0, 2048)) &&
+        (!changed.hasAny(['driverProfilePicture']) || isOptionalString(next, 'driverProfilePicture', 0, 2048)) &&
         (!changed.hasAny(['vehiclePlate']) || isOptionalString(next, 'vehiclePlate', 0, 30)) &&
         (!changed.hasAny(['vehicleModel']) || isOptionalString(next, 'vehicleModel', 0, 100)) &&
         (!changed.hasAny(['driverRating']) || isOptionalNum(next, 'driverRating', 0, 5)) &&
@@ -1987,7 +2065,8 @@ service cloud.firestore {
           get(bPath).data.get('driverId', '') == request.auth.uid ||
           get(bPath).data.get('driver_id', '') == request.auth.uid ||
           get(bPath).data.get('companyId', '') == request.auth.uid ||
-          get(bPath).data.get('assignedDriverId', '') == request.auth.uid
+          get(bPath).data.get('assignedDriverId', '') == request.auth.uid ||
+          isAssignedCompanyDriver(get(bPath).data)
         );
     }
 
@@ -2019,7 +2098,7 @@ service cloud.firestore {
         ]) &&
         hasRequiredFields(data, ['senderId', 'senderRole', 'type', 'text', 'status', 'isSeen']) &&
         data.senderId == request.auth.uid &&
-        data.senderRole in ['driver', 'business_driver', 'user', 'shipper', 'business_shipper', 'agent'] &&
+        data.senderRole in ['driver', 'business_driver', 'company_driver', 'user', 'shipper', 'business_shipper', 'agent'] &&
         data.type in ['text', 'audio', 'image', 'location'] &&
         isValidString(data.text, 1, 2000) &&
         isOptionalString(data, 'chatSessionId', 0, 160) &&
@@ -2102,29 +2181,42 @@ service cloud.firestore {
           isValidSelfAccountDeletionArchive()
         )
       ) || (
+        isCompanyDriverOf(driverId) &&
+        isValidCompanyDriverTripCompletionAccrual()
+      ) || (
         (isSuperAdmin() || hasAdminScreen('drivers') || hasAdminScreen('transporters') || hasAdminScreen('bookings') || hasAdminScreen('financials')) &&
         isValidAdminDriverUpdate()
       ) || isAdmin();
       allow delete: if isSuperAdmin() || hasAdminScreen('drivers') || hasAdminScreen('transporters');
 
       match /trucks/{truckId} {
-        allow read: if isOwner(driverId) || isAdmin();
+        allow read: if isOwner(driverId) || isCompanyDriverOf(driverId) || isAdmin();
         allow create: if isBusinessFleetOwner(driverId) &&
           isValidFleetTruck(request.resource.data, driverId);
-        allow update: if isBusinessFleetOwner(driverId) &&
+        allow update: if (
+          isBusinessFleetOwner(driverId) &&
           isValidFleetTruck(request.resource.data, driverId) &&
-          areImmutableFieldsUnchanged(['id', 'companyId', 'createdAt']);
+          areImmutableFieldsUnchanged(['id', 'companyId', 'createdAt'])
+        ) || (
+          isCompanyDriverOf(driverId) &&
+          isValidCompanyDriverFleetTruckRelease(driverId)
+        );
         allow delete: if isBusinessFleetOwner(driverId) &&
           resource.data.get('status', 'available') != 'on_trip';
       }
 
       match /fleet_drivers/{fleetDriverId} {
-        allow read: if isOwner(driverId) || isAdmin();
+        allow read: if isOwner(driverId) || isSelfCompanyDriver(driverId, fleetDriverId) || isAdmin();
         allow create: if isBusinessFleetOwner(driverId) &&
           isValidFleetDriver(request.resource.data, driverId);
-        allow update: if isBusinessFleetOwner(driverId) &&
+        allow update: if (
+          isBusinessFleetOwner(driverId) &&
           isValidFleetDriver(request.resource.data, driverId) &&
-          areImmutableFieldsUnchanged(['id', 'companyId', 'createdAt']);
+          areImmutableFieldsUnchanged(['id', 'companyId', 'createdAt'])
+        ) || (
+          isSelfCompanyDriver(driverId, fleetDriverId) &&
+          isValidCompanyDriverFleetDriverRelease(driverId)
+        );
         allow delete: if isBusinessFleetOwner(driverId) &&
           resource.data.get('status', 'available') != 'on_trip';
       }
@@ -2134,8 +2226,8 @@ service cloud.firestore {
         allow create: if isAuthenticated() &&
           isValidNotification(request.resource.data);
         allow update: if isOwner(driverId) &&
-          isValidNotification(request.resource.data) &&
-          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isRead']);
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isRead']) &&
+          request.resource.data.isRead is bool;
         allow delete: if isOwner(driverId);
       }
 
@@ -2156,6 +2248,9 @@ service cloud.firestore {
             isValidTripEarningsTx(request.resource.data, txId) ||
             isValidDriverCommissionSettlementTx(request.resource.data, txId)
           )
+        ) || (
+          isCompanyDriverOf(driverId) &&
+          isValidTripEarningsTx(request.resource.data, txId)
         ) || (
           (isSuperAdmin() || hasAdminScreen('financials')) &&
           isValidAdminCommissionSettlementTx(request.resource.data, txId)
@@ -2216,15 +2311,21 @@ service cloud.firestore {
       ) || isAdmin();
 
       allow update: if (
+        // Safe self-update fast-path (profile photo, FCM token, presence, notification prefs)
+        // Allowed for any authenticated owner (shipper, driver, or admin) with zero privilege-escalation surface
+        isOwner(userId) && isValidSafeProfileSelfUpdate()
+      ) || (
         isOwner(userId) &&
         !isAdminAccountData(resource.data) &&
         !isAdminAccountData(request.resource.data) &&
         (
-          isValidSafeProfileSelfUpdate() ||
           (
             (
               resource.data.get('role', '') in ['driver', 'business_driver'] ||
-              exists(/databases/$(database)/documents/drivers/$(userId))
+              (
+                resource.data.get('role', '') == '' &&
+                exists(/databases/$(database)/documents/drivers/$(userId))
+              )
             )
               ? (isValidDriverUpdateState(userId) && isValidDriverChangedFields(userId))
               : (isValidNonDriverUserUpdateState(userId) && isValidNonDriverUserChangedFields(userId))
@@ -2262,8 +2363,8 @@ service cloud.firestore {
         allow create: if isAuthenticated() &&
           isValidUserNotification(request.resource.data);
         allow update: if isOwner(userId) &&
-          isValidUserNotification(request.resource.data) &&
-          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isRead']);
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isRead']) &&
+          request.resource.data.isRead is bool;
         allow delete: if isOwner(userId);
       }
 
@@ -2305,15 +2406,15 @@ service cloud.firestore {
         isAdmin()
       );
 
-      // Only verified & admin-approved shippers can create bookings in unpaid pending state
+      // Verified & admin-approved shippers (or Admins) can create bookings in unpaid pending state
       allow create: if isAuthenticated() &&
-        isEligibleVerifiedShipper() &&
+        (isEligibleVerifiedShipper() || isAdmin()) &&
         isValidShipperBookingCreate(request.resource.data);
 
-      // Shipper edits/docs/cancel/verified-payment-sync OR Driver operational transitions OR Authorized Admin
+      // Shipper docs/edits/cancel/verified-payment-sync OR Driver operational transitions OR Authorized Admin
       allow update: if isAuthenticated() && (
-        isValidShipperBookingEdit() ||
         isValidShipperBookingDocumentsUpdate() ||
+        isValidShipperBookingEdit() ||
         isValidShipperBookingCancel() ||
         isValidShipperBookingPaymentMirror(bookingId) ||
         isValidBookingAcceptance() ||

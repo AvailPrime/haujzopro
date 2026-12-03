@@ -159,10 +159,12 @@ class BookingRepository extends GetxController {
   Stream<List<BookingModel>> getDriverActiveBookingsStream() {
     final driverId = AuthenticationRepository.instance.authUser?.uid ?? Get.find<AuthenticationRepository>().authUser?.uid;
     final isCompanyDriver = _storage.read('is_company_driver') == true;
+    final companyDriverId = (_storage.read('company_driver_id') ?? '').toString().trim();
+    if (isCompanyDriver && companyDriverId.isEmpty) return Stream.value([]);
     if (!isCompanyDriver && (driverId == null || driverId.isEmpty)) return Stream.value([]);
 
     final Query<Map<String, dynamic>> query = isCompanyDriver
-        ? _db.collection('bookings')
+        ? _db.collection('bookings').where('assignedDriverId', isEqualTo: companyDriverId)
         : _db.collection('bookings').where('driverId', isEqualTo: driverId);
 
     return query
@@ -208,10 +210,12 @@ class BookingRepository extends GetxController {
   Stream<List<BookingModel>> getDriverAllBookingsStream() {
     final driverId = AuthenticationRepository.instance.authUser?.uid ?? Get.find<AuthenticationRepository>().authUser?.uid;
     final isCompanyDriver = _storage.read('is_company_driver') == true;
+    final companyDriverId = (_storage.read('company_driver_id') ?? '').toString().trim();
+    if (isCompanyDriver && companyDriverId.isEmpty) return Stream.value([]);
     if (!isCompanyDriver && (driverId == null || driverId.isEmpty)) return Stream.value([]);
 
     final Query<Map<String, dynamic>> query = isCompanyDriver
-        ? _db.collection('bookings')
+        ? _db.collection('bookings').where('assignedDriverId', isEqualTo: companyDriverId)
         : _db.collection('bookings').where('driverId', isEqualTo: driverId);
 
     return query

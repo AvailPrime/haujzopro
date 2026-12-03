@@ -173,6 +173,7 @@ class FleetController extends GetxController {
       AvailLoaders.successSnackBar(title: 'Truck Added', message: '${newTruck.truckName} (${newTruck.licensePlate}) added to your fleet!');
       return true;
     } catch (e) {
+      debugPrint('[FLEET CONTROLLER] Error adding truck: $e');
       AvailLoaders.errorSnackBar(title: 'Error', message: 'Failed to add truck: $e');
       return false;
     } finally {
@@ -194,7 +195,7 @@ class FleetController extends GetxController {
           .doc(companyId)
           .collection('trucks')
           .doc(truck.id);
-      batch.set(truckRef, truck.toJson(), SetOptions(merge: true));
+      batch.set(truckRef, truck.toUpdateJson(), SetOptions(merge: true));
 
       // 2. If previous driver changed or was removed, unassign old driver safely
       if (previousDriverId != null && previousDriverId.isNotEmpty && previousDriverId != truck.assignedDriverId) {
@@ -418,6 +419,7 @@ class FleetController extends GetxController {
       AvailLoaders.successSnackBar(title: 'Driver Added', message: '${newDriver.fullName} added to your roster!');
       return true;
     } catch (e) {
+      debugPrint('[FLEET CONTROLLER] Error adding driver: $e');
       AvailLoaders.errorSnackBar(title: 'Error', message: 'Failed to add driver: $e');
       return false;
     } finally {
@@ -434,12 +436,18 @@ class FleetController extends GetxController {
       final batch = FirebaseFirestore.instance.batch();
 
       // 1. Update driver doc (set merge is safe against missing doc)
+      final existingDriver = drivers.firstWhereOrNull((d) => d.id == driver.id);
+      final updatePayload = driver.toUpdateJson();
+      if (existingDriver != null && existingDriver.pin.trim() != driver.pin.trim()) {
+        // Clear server-side scrypt hash when owner changes PIN so companyDriverLogin re-hashes the new PIN
+        updatePayload['pinHash'] = FieldValue.delete();
+      }
       final driverRef = FirebaseFirestore.instance
           .collection('drivers')
           .doc(companyId)
           .collection('fleet_drivers')
           .doc(driver.id);
-      batch.set(driverRef, driver.toJson(), SetOptions(merge: true));
+      batch.set(driverRef, updatePayload, SetOptions(merge: true));
 
       // 2. If previous truck changed or removed, unassign old truck safely
       if (previousTruckId != null && previousTruckId.isNotEmpty && previousTruckId != driver.assignedTruckId) {

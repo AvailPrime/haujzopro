@@ -164,9 +164,8 @@ class _AppLifecycleObserverState extends State<_AppLifecycleObserver>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed && !kIsWeb) {
-      if (kDebugMode) debugPrint('App resumed - forcing repaint & route sync');
+      if (kDebugMode) debugPrint('App resumed - scheduling repaint');
       WidgetsBinding.instance.scheduleFrame();
-      Get.forceAppUpdate();
     }
   }
 
