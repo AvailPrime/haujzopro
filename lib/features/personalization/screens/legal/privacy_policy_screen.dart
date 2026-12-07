@@ -94,7 +94,7 @@ class PrivacyPolicyScreen extends StatelessWidget {
 
           const SizedBox(height: 16),
 
-          // 1. PROMINENT BACKGROUND LOCATION DISCLOSURE (GOOGLE PLAY DATA SAFETY)
+          // 1. PROMINENT FOREGROUND LOCATION DISCLOSURE (GOOGLE PLAY DATA SAFETY)
           Container(
             padding: const EdgeInsets.all(16),
             decoration: BoxDecoration(

@@ -270,9 +270,21 @@ class DriverNotificationsScreen extends StatelessWidget {
         break;
       case 'payment':
       case 'earnings':
+      case 'booking_paid':
+      case 'cash_payment_confirmed':
         iconData = Iconsax.wallet_3;
         iconBg = isDark ? Colors.green.withValues(alpha: 0.15) : Colors.green.shade50;
         iconFg = Colors.green;
+        break;
+      case 'cash_payment_reported':
+        iconData = Iconsax.money_recive;
+        iconBg = isDark ? Colors.amber.withValues(alpha: 0.18) : Colors.amber.shade50;
+        iconFg = isDark ? Colors.amber.shade300 : Colors.amber.shade800;
+        break;
+      case 'cash_payment_disputed':
+        iconData = Iconsax.warning_2;
+        iconBg = isDark ? Colors.red.withValues(alpha: 0.18) : Colors.red.shade50;
+        iconFg = Colors.red;
         break;
       case 'geofence':
       case 'location':
@@ -445,6 +457,11 @@ class DriverNotificationsScreen extends StatelessWidget {
       case 'chat':
       case 'message':
         return 'Open Chat';
+      case 'cash_payment_reported':
+        return 'Confirm Cash';
+      case 'cash_payment_confirmed':
+      case 'cash_payment_disputed':
+      case 'booking_paid':
       case 'job':
       case 'freight':
       case 'booking':

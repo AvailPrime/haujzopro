@@ -452,10 +452,14 @@ class NotificationService extends GetxService {
         return;
       }
 
-      // 2. JOB / FREIGHT / BOOKING / GEOFENCE NOTIFICATIONS -> Open trip details or focus open load on map
+      // 2. JOB / FREIGHT / BOOKING / GEOFENCE / CASH SETTLEMENT NOTIFICATIONS -> Open trip details or focus open load on map
       if (normalizedType == 'job' ||
           normalizedType == 'freight' ||
           normalizedType == 'booking' ||
+          normalizedType == 'booking_paid' ||
+          normalizedType == 'cash_payment_reported' ||
+          normalizedType == 'cash_payment_confirmed' ||
+          normalizedType == 'cash_payment_disputed' ||
           normalizedType == 'order' ||
           normalizedType == 'geofence' ||
           normalizedType == 'location') {

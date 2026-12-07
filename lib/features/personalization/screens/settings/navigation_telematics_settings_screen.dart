@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:geolocator/geolocator.dart';
@@ -6,6 +7,7 @@ import 'package:iconsax/iconsax.dart';
 import '../../../../data/services/driver_preferences_service.dart';
 import '../../../../routes/routes.dart';
 import '../../../../utils/constants/colors.dart';
+import '../../../shop/controllers/driver/driver_dashboard_controller.dart';
 
 class NavigationTelematicsSettingsScreen extends StatefulWidget {
   const NavigationTelematicsSettingsScreen({super.key});
@@ -22,6 +24,7 @@ class _NavigationTelematicsSettingsScreenState
   bool _isCheckingLocation = true;
   bool _locationServiceEnabled = false;
   LocationPermission _locationPermission = LocationPermission.denied;
+  LocationAccuracyStatus _locationAccuracy = LocationAccuracyStatus.unknown;
 
   @override
   void initState() {
@@ -42,10 +45,19 @@ class _NavigationTelematicsSettingsScreenState
     try {
       final enabled = await Geolocator.isLocationServiceEnabled();
       final perm = await Geolocator.checkPermission();
+      LocationAccuracyStatus accuracy = LocationAccuracyStatus.unknown;
+      if (!kIsWeb &&
+          (perm == LocationPermission.always ||
+              perm == LocationPermission.whileInUse)) {
+        try {
+          accuracy = await Geolocator.getLocationAccuracy();
+        } catch (_) {}
+      }
       if (mounted) {
         setState(() {
           _locationServiceEnabled = enabled;
           _locationPermission = perm;
+          _locationAccuracy = accuracy;
           _isCheckingLocation = false;
         });
       }
@@ -72,12 +84,16 @@ class _NavigationTelematicsSettingsScreenState
     }
   }
 
+  bool get _hasActivePermission =>
+      _locationPermission == LocationPermission.always ||
+      _locationPermission == LocationPermission.whileInUse;
+
   String _permissionLabel(LocationPermission p) {
     switch (p) {
       case LocationPermission.always:
-        return 'Always Allowed (Background Ready)';
+        return 'Allowed (Active)';
       case LocationPermission.whileInUse:
-        return 'While Using App Only';
+        return 'Allowed While Using App';
       case LocationPermission.deniedForever:
         return 'Permanently Denied';
       case LocationPermission.denied:
@@ -130,7 +146,7 @@ class _NavigationTelematicsSettingsScreenState
         () => ListView(
           padding: const EdgeInsets.all(16),
           children: [
-            // 1. Live GPS & Background Telematics Health Card
+            // 1. Live Foreground GPS & Geofence Telematics Health Card
             Container(
               padding: const EdgeInsets.all(18),
               decoration: BoxDecoration(
@@ -238,11 +254,9 @@ class _NavigationTelematicsSettingsScreenState
                                     child: Text(
                                       _permissionLabel(_locationPermission),
                                       style: TextStyle(
-                                        color: _locationPermission == LocationPermission.always
+                                        color: _hasActivePermission
                                             ? Colors.greenAccent
-                                            : (_locationPermission == LocationPermission.whileInUse
-                                                ? Colors.orangeAccent
-                                                : Colors.redAccent),
+                                            : Colors.redAccent,
                                         fontWeight: FontWeight.bold,
                                         fontSize: 10.5,
                                       ),
@@ -250,12 +264,37 @@ class _NavigationTelematicsSettingsScreenState
                                   ),
                                 ],
                               ),
+                              if (!kIsWeb && _hasActivePermission) ...[
+                                const SizedBox(height: 6),
+                                Row(
+                                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                  children: [
+                                    const Text(
+                                      'Location Precision',
+                                      style: TextStyle(color: Colors.white70, fontSize: 12),
+                                    ),
+                                    Text(
+                                      _locationAccuracy == LocationAccuracyStatus.reduced
+                                          ? 'APPROXIMATE ONLY'
+                                          : 'PRECISE (GPS)',
+                                      style: TextStyle(
+                                        color: _locationAccuracy == LocationAccuracyStatus.reduced
+                                            ? Colors.orangeAccent
+                                            : Colors.greenAccent,
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: 11,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ],
                             ],
                           ),
                   ),
                   if (!_isCheckingLocation &&
                       (!_locationServiceEnabled ||
-                          _locationPermission != LocationPermission.always)) ...[
+                          !_hasActivePermission ||
+                          _locationAccuracy == LocationAccuracyStatus.reduced)) ...[
                     const SizedBox(height: 12),
                     Row(
                       children: [
@@ -283,32 +322,39 @@ class _NavigationTelematicsSettingsScreenState
                             ),
                           ),
                         if (!_locationServiceEnabled) const SizedBox(width: 8),
-                        Expanded(
-                          child: ElevatedButton.icon(
-                            onPressed: () async {
-                              if (_locationPermission == LocationPermission.denied) {
-                                await Geolocator.requestPermission();
-                              } else {
-                                await Geolocator.openAppSettings();
-                              }
-                              await Future.delayed(const Duration(milliseconds: 500));
-                              _checkLocationHealth();
-                            },
-                            icon: const Icon(Iconsax.setting_2, size: 16, color: Colors.white),
-                            label: const Text(
-                              'Manage App Permission',
-                              style: TextStyle(
-                                color: Colors.white,
-                                fontWeight: FontWeight.bold,
-                                fontSize: 12,
+                        if (!_hasActivePermission ||
+                            _locationAccuracy == LocationAccuracyStatus.reduced)
+                          Expanded(
+                            child: ElevatedButton.icon(
+                              onPressed: () async {
+                                if (_locationPermission == LocationPermission.denied) {
+                                  final accepted =
+                                      await DriverDashboardController.showLocationAccessDisclosure();
+                                  if (!accepted) return;
+                                  await Geolocator.requestPermission();
+                                } else {
+                                  await Geolocator.openAppSettings();
+                                }
+                                await Future.delayed(const Duration(milliseconds: 500));
+                                _checkLocationHealth();
+                              },
+                              icon: const Icon(Iconsax.setting_2, size: 16, color: Colors.white),
+                              label: Text(
+                                _locationAccuracy == LocationAccuracyStatus.reduced
+                                    ? 'Enable Precise GPS'
+                                    : 'Manage App Permission',
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 12,
+                                ),
+                              ),
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: AvailColors.primary,
+                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                               ),
                             ),
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: AvailColors.primary,
-                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                            ),
                           ),
-                        ),
                       ],
                     ),
                   ],
@@ -479,7 +525,7 @@ class _NavigationTelematicsSettingsScreenState
                     const SizedBox(width: 10),
                     Expanded(
                       child: Text(
-                        'Review how Haujzo Pro processes foreground & background GPS telematics in our Privacy & Telematics Disclosure.',
+                        'Review how Haujzo Pro processes precise foreground GPS telematics while you use the app in our Privacy & Telematics Disclosure.',
                         style: TextStyle(
                           fontSize: 11.5,
                           color: dark ? Colors.amber.shade100 : Colors.brown.shade900,

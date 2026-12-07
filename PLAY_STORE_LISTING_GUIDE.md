@@ -90,10 +90,33 @@ Static public HTML pages are included in `web/` and automatically deployed to yo
 
 ## 4. Google Play "App Content" Declarations Answers
 
-### A. Permissions Hygiene — Foreground Location Only (Matches Haujzo Shipper)
-* **`ACCESS_FINE_LOCATION` & `ACCESS_COARSE_LOCATION` (Kept):** Used only while the app is open/in use for live freight matching, turn-by-turn route navigation, geofence arrival verification, and sharing active delivery progress with shippers.
-* **`ACCESS_BACKGROUND_LOCATION` (Not Declared):** Not declared in `AndroidManifest.xml`, so you should **NOT** declare background location access in Google Play Console (matching the approved Haujzo Shipper app and avoiding Play's strict Background Location review hold).
-* **In-App Location Disclosure:** Implemented in `DriverDashboardController.checkLocationPermission()` (displays a clear Location Access Disclosure dialog before requesting Android foreground location permission) and documented in `PrivacyPolicyScreen` / `web/privacy-policy.html`.
+### A. Permissions Hygiene — Foreground Precise Location (`ACCESS_FINE_LOCATION`)
+* **`ACCESS_FINE_LOCATION` & `ACCESS_COARSE_LOCATION` (Kept):** Used **only while the app is open/in use** for real-time freight matching, turn-by-turn route navigation, pickup/dropoff geofence arrival verification, and live shipper delivery tracking.
+* **`ACCESS_BACKGROUND_LOCATION` (Not Declared):** Not declared in `AndroidManifest.xml`, so you must **NOT** declare background location access in Google Play Console.
+* **In-App Location Disclosure:** Implemented via `DriverDashboardController.showLocationAccessDisclosure()` (displayed before requesting Android location permission on both Dashboard startup and Navigation & Telematics Settings) and documented in `PrivacyPolicyScreen` / `web/privacy-policy.html`.
+
+#### Google Play Console Declaration Form (`android.permission.ACCESS_FINE_LOCATION`)
+In **Play Console > App content > Location permissions**, complete the form as follows:
+
+1. **User-facing features** — Select these checkboxes:
+   * **`Navigation`**
+   * **`Live tracking`**
+   * **`Geofencing (area-specific actions)`**
+   * **`Search nearby`**
+2. **Precise location reason** *(Copy & paste — under 4,000 characters)*:
+```text
+Haujzo Pro is a commercial truck driver dispatch, navigation, and freight delivery platform. Precise foreground location (ACCESS_FINE_LOCATION) while the app is in use is essential for four core user-facing driver workflows that cannot function with approximate location (ACCESS_COARSE_LOCATION), which only provides ~2–3 km city-block accuracy:
+
+1. Turn-by-Turn Freight Navigation (Navigation): Commercial truck drivers rely on our built-in 3D voice-guided navigation cockpit to drive to exact industrial warehouses, loading bays, ports, and drop-off terminals. This requires street-level GPS coordinates, real-time vehicle speed, heading/bearing alignment, and road-snapped rerouting (4–5 meter distance updates). Approximate location (~2 km radius) cannot place a truck on the correct highway lane, road intersection, or terminal entrance.
+
+2. Real-Time Shipper & Fleet Tracking (Live tracking): While a driver is online or actively hauling cargo, Haujzo Pro streams the truck's live GPS position and heading to the booking shipper (Haujzo Shipper app) and the driver's Corporate Fleet Manager so they can monitor exact transit progress, prepare dock personnel, and receive accurate arrival ETAs. Approximate location causes multi-kilometer map jumps and unusable ETAs.
+
+3. Pickup & Drop-Off Geofence Proof of Arrival/Delivery (Geofencing): To prevent fraudulent trip completions and verify commercial loading/offloading dwell times (demurrage), Haujzo Pro enforces strict server-validated geofences around exact pickup and drop-off coordinates (default 500 meters, configurable down to 50 meters). With ACCESS_COARSE_LOCATION (1–3 km inaccuracy), legitimate drivers physically inside a warehouse or port terminal would be falsely blocked from marking "Arrived at Pickup" or "Complete Delivery".
+
+4. Nearby Freight Dispatch Matching (Search nearby): Online commercial drivers are matched to available truck bookings based on exact GPS proximity and road distance to pickup sites so dispatch estimates and arrival times are accurate.
+
+Note on Target SDK & Location Scope: Haujzo Pro currently targets Android 16 (API level 36, not API 37). Even on newer Android versions, a one-time Location Button would be insufficient because commercial truck navigation, live shipper route tracking, and continuous arrival geofence monitoring require uninterrupted foreground GPS updates throughout an active freight haul while the driver keeps their hands on the wheel. ACCESS_BACKGROUND_LOCATION is not requested; location collection runs strictly in the foreground while the driver is online or executing an active trip and stops immediately when the driver goes offline.
+```
 
 ### B. App Access (Login Credentials for Google Play Reviewers)
 Provide Google Play reviewers with test credentials in **Play Console > App content > App access**:
@@ -105,7 +128,7 @@ Provide Google Play reviewers with test credentials in **Play Console > App cont
 ### C. Data Safety Questionnaire Summary
 | Data Category | Data Type | Collected | Shared | Purpose |
 | :--- | :--- | :--- | :--- | :--- |
-| **Location** | Precise & Approximate Location | Yes (Foreground & Background while Online/In-Trip) | Yes (With booking Shipper & Fleet Manager) | App functionality (Freight dispatch, live tracking, geofence POD) |
+| **Location** | Precise & Approximate Location | Yes (Foreground while Online/In-Trip) | Yes (With booking Shipper & Fleet Manager) | App functionality (Freight dispatch, live tracking, navigation, geofence POD) |
 | **Personal Info** | Name, Email, Phone Number, Address, National ID / CDL Number | Yes | Yes (Name, phone & truck plate shown to matched Shipper) | Account management, KYC/KYB compliance, fraud prevention |
 | **Financial Info** | Mobile Money payout wallet number, transaction/commission history | Yes | Yes (Paystack payment processor) | App functionality (Driver payouts & commission settlement) |
 | **Photos & Videos** | Profile photo, cargo inspection photos, ID document scans | Yes | Yes (Didit KYC & trip chat participants) | App functionality, identity verification |

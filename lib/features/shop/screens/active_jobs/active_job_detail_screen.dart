@@ -7,6 +7,7 @@ import 'package:google_maps_flutter/google_maps_flutter.dart';
 import 'package:iconsax/iconsax.dart';
 import '../../../../commons/widgets/branding/haujzo_brand_logo.dart';
 import '../../../../commons/widgets/loader/loaders.dart';
+import '../../../../data/repositories/bookings/booking_repository.dart';
 import '../../../../data/repositories/support/support_config_repository.dart';
 import '../../../../data/services/geofence_config_service.dart';
 import '../../../../routes/routes.dart';
@@ -16,6 +17,7 @@ import '../../../../utils/constants/sizes.dart';
 import '../../../../utils/formatters/formatter.dart';
 import '../../../../utils/helpers/helper_functions.dart';
 import '../../controllers/active_jobs_controller.dart';
+import '../../controllers/driver_earnings_controller.dart';
 import '../../models/booking_model.dart';
 import '../../utils/receipt_generator.dart';
 import '../chat/trip_chat_screen.dart';
@@ -30,6 +32,8 @@ class ActiveJobDetailScreen extends StatefulWidget {
 }
 
 class _ActiveJobDetailScreenState extends State<ActiveJobDetailScreen> {
+  bool _isUpdatingCashStatus = false;
+
   BookingModel get currentBooking {
     if (!Get.isRegistered<ActiveJobsController>()) return widget.booking;
     final controller = Get.find<ActiveJobsController>();
@@ -1178,7 +1182,6 @@ class _ActiveJobDetailScreenState extends State<ActiveJobDetailScreen> {
     final netPayout = booking.driverPayout ?? (gross - commission);
     final feeRate = commissionPercent / 100.0;
     final isPaidOnline = booking.isPaidOnline;
-    final isCash = !isPaidOnline && (booking.paymentMethod ?? '').toLowerCase().contains('cash');
 
     final pickupLocation = booking.pickupLocation != null && booking.pickupLocation!.latitude != 0
         ? LatLng(booking.pickupLocation!.latitude, booking.pickupLocation!.longitude)
@@ -1309,24 +1312,48 @@ class _ActiveJobDetailScreenState extends State<ActiveJobDetailScreen> {
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
                           const Text('Financial Fare Breakdown', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                            decoration: BoxDecoration(
-                              color: isCash
-                                  ? (isDark ? Colors.orange.withValues(alpha: 0.16) : Colors.orange.shade50)
-                                  : (isDark ? Colors.green.withValues(alpha: 0.16) : Colors.green.shade50),
-                              borderRadius: BorderRadius.circular(8),
-                            ),
-                            child: Text(
-                              isCash ? 'CASH ON DELIVERY' : 'PAID ONLINE ✓',
-                              style: TextStyle(
-                                fontWeight: FontWeight.bold,
-                                fontSize: 9,
-                                color: isCash
-                                    ? (isDark ? Colors.orange.shade200 : Colors.orange.shade900)
-                                    : (isDark ? Colors.green.shade200 : Colors.green.shade900),
-                              ),
-                            ),
+                          Builder(
+                            builder: (_) {
+                              final Color badgeBg;
+                              final Color badgeFg;
+                              final String badgeLabel;
+                              if (isPaidOnline) {
+                                badgeBg = isDark ? Colors.green.withValues(alpha: 0.16) : Colors.green.shade50;
+                                badgeFg = isDark ? Colors.green.shade200 : Colors.green.shade900;
+                                badgeLabel = 'PAID ONLINE ✓';
+                              } else if (booking.isPaidCash) {
+                                badgeBg = isDark ? Colors.teal.withValues(alpha: 0.18) : Colors.teal.shade50;
+                                badgeFg = isDark ? Colors.teal.shade200 : Colors.teal.shade900;
+                                badgeLabel = 'PAID IN CASH ✓';
+                              } else if (booking.isCashPendingConfirmation) {
+                                badgeBg = isDark ? Colors.amber.withValues(alpha: 0.18) : Colors.amber.shade50;
+                                badgeFg = isDark ? Colors.amber.shade200 : Colors.amber.shade900;
+                                badgeLabel = 'CASH REPORTED';
+                              } else if (booking.isCashDisputed) {
+                                badgeBg = isDark ? Colors.red.withValues(alpha: 0.18) : Colors.red.shade50;
+                                badgeFg = isDark ? Colors.red.shade200 : Colors.red.shade900;
+                                badgeLabel = 'CASH DISPUTED';
+                              } else {
+                                badgeBg = isDark ? Colors.orange.withValues(alpha: 0.16) : Colors.orange.shade50;
+                                badgeFg = isDark ? Colors.orange.shade200 : Colors.orange.shade900;
+                                badgeLabel = 'CASH ON DELIVERY';
+                              }
+                              return Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                decoration: BoxDecoration(
+                                  color: badgeBg,
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                                child: Text(
+                                  badgeLabel,
+                                  style: TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 9,
+                                    color: badgeFg,
+                                  ),
+                                ),
+                              );
+                            },
                           ),
                         ],
                       ),
@@ -1349,6 +1376,9 @@ class _ActiveJobDetailScreenState extends State<ActiveJobDetailScreen> {
                             ),
                           ),
                         ),
+                      ] else if (isDelivered) ...[
+                        const SizedBox(height: 10),
+                        _buildDriverCashSettlementBanner(context, booking, isDark),
                       ],
                       const Divider(height: 20),
                       Row(
@@ -1478,6 +1508,391 @@ class _ActiveJobDetailScreenState extends State<ActiveJobDetailScreen> {
     );
   }
 
+  /// CASH PAYMENT HANDSHAKE BANNER FOR DELIVERED NON-ONLINE TRIPS
+  Widget _buildDriverCashSettlementBanner(
+    BuildContext context,
+    BookingModel booking,
+    bool isDark,
+  ) {
+    if (booking.isPaidCash) {
+      return Container(
+        width: double.infinity,
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        decoration: BoxDecoration(
+          color: isDark ? Colors.teal.withValues(alpha: 0.16) : Colors.teal.shade50,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(
+            color: isDark ? Colors.teal.withValues(alpha: 0.4) : Colors.teal.shade200,
+          ),
+        ),
+        child: Row(
+          children: [
+            Icon(
+              Icons.verified_rounded,
+              size: 18,
+              color: isDark ? Colors.teal.shade300 : Colors.teal.shade800,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                'Cash payment confirmed ✓ — Trip settled.',
+                style: TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.bold,
+                  color: isDark ? Colors.teal.shade200 : Colors.teal.shade900,
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    if (booking.isCashPendingConfirmation) {
+      return Container(
+        width: double.infinity,
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: isDark ? Colors.amber.withValues(alpha: 0.16) : Colors.amber.shade50,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(
+            color: isDark ? Colors.amber.withValues(alpha: 0.45) : Colors.amber.shade300,
+            width: 1.2,
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(
+                  Iconsax.money_recive,
+                  size: 18,
+                  color: isDark ? Colors.amber.shade300 : Colors.amber.shade900,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Shipper Reported Cash Payment',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w800,
+                      color: isDark ? Colors.amber.shade200 : Colors.amber.shade900,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Text(
+              'The shipper indicated they paid ${AvailFormatter.formatCurrency(booking.price)} in cash. Please confirm if you received it.',
+              style: TextStyle(
+                fontSize: 11,
+                color: isDark ? Colors.grey.shade200 : Colors.grey.shade800,
+              ),
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                  child: ElevatedButton.icon(
+                    onPressed: _isUpdatingCashStatus
+                        ? null
+                        : () => _handleDriverCashAction(booking, received: true),
+                    icon: _isUpdatingCashStatus
+                        ? const SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Colors.white,
+                            ),
+                          )
+                        : const Icon(Icons.check_circle_outline, size: 16, color: Colors.white),
+                    label: const Text(
+                      'Confirm Cash Received',
+                      style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.white),
+                    ),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: Colors.green.shade700,
+                      padding: const EdgeInsets.symmetric(vertical: 10),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                      elevation: 0,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                OutlinedButton(
+                  onPressed: _isUpdatingCashStatus
+                      ? null
+                      : () => _showCashDisputeDialog(context, booking),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: Colors.red.shade700,
+                    side: BorderSide(color: Colors.red.shade400),
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  ),
+                  child: const Text(
+                    'Not Received',
+                    style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      );
+    }
+
+    if (booking.isCashDisputed) {
+      return Container(
+        width: double.infinity,
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: isDark ? Colors.red.withValues(alpha: 0.14) : Colors.red.shade50,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(
+            color: isDark ? Colors.red.withValues(alpha: 0.4) : Colors.red.shade200,
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(
+                  Iconsax.warning_2,
+                  size: 18,
+                  color: isDark ? Colors.red.shade300 : Colors.red.shade800,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Cash Payment Marked Not Received',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w800,
+                      color: isDark ? Colors.red.shade200 : Colors.red.shade900,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            if ((booking.cashDisputeReason ?? '').isNotEmpty) ...[
+              const SizedBox(height: 4),
+              Text(
+                'Note: ${booking.cashDisputeReason}',
+                style: TextStyle(
+                  fontSize: 11,
+                  color: isDark ? Colors.grey.shade300 : Colors.grey.shade800,
+                ),
+              ),
+            ],
+            const SizedBox(height: 8),
+            SizedBox(
+              width: double.infinity,
+              child: ElevatedButton.icon(
+                onPressed: _isUpdatingCashStatus
+                    ? null
+                    : () => _handleDriverCashAction(booking, received: true),
+                icon: _isUpdatingCashStatus
+                    ? const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                      )
+                    : const Icon(Icons.check_circle_outline, size: 16, color: Colors.white),
+                label: const Text(
+                  'Mark Cash Received',
+                  style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold, color: Colors.white),
+                ),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: Colors.green.shade700,
+                  padding: const EdgeInsets.symmetric(vertical: 10),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  elevation: 0,
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    // Delivered, unpaid Cash on Delivery — allow driver to proactively confirm collection
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: isDark ? const Color(0xFF0F172A) : Colors.orange.shade50.withValues(alpha: 0.7),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: isDark ? const Color(0xFF334155) : Colors.orange.shade200,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Cash on Delivery — Collected cash from shipper/receiver?',
+            style: TextStyle(
+              fontSize: 11.5,
+              fontWeight: FontWeight.w700,
+              color: isDark ? Colors.orange.shade200 : Colors.orange.shade900,
+            ),
+          ),
+          const SizedBox(height: 8),
+          SizedBox(
+            width: double.infinity,
+            child: OutlinedButton.icon(
+              onPressed: _isUpdatingCashStatus
+                  ? null
+                  : () => _handleDriverCashAction(booking, received: true),
+              icon: _isUpdatingCashStatus
+                  ? const SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : Icon(
+                      Iconsax.money_tick,
+                      size: 16,
+                      color: isDark ? Colors.teal.shade300 : Colors.teal.shade800,
+                    ),
+              label: Text(
+                'Confirm Cash Collected',
+                style: TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.bold,
+                  color: isDark ? Colors.teal.shade200 : Colors.teal.shade900,
+                ),
+              ),
+              style: OutlinedButton.styleFrom(
+                side: BorderSide(
+                  color: isDark ? Colors.teal.shade400 : Colors.teal.shade600,
+                ),
+                padding: const EdgeInsets.symmetric(vertical: 10),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _handleDriverCashAction(
+    BookingModel booking, {
+    required bool received,
+    String reason = '',
+  }) async {
+    if (_isUpdatingCashStatus) return;
+    setState(() => _isUpdatingCashStatus = true);
+    try {
+      final result = await BookingRepository.instance.confirmCashPayment(
+        bookingId: booking.id,
+        received: received,
+        reason: reason,
+      );
+      if (GetStorage().read('is_company_driver') != true &&
+          Get.isRegistered<DriverEarningsController>()) {
+        Get.find<DriverEarningsController>().fetchEarningsData();
+      }
+      if (!mounted) return;
+      if (received) {
+        final double updatedOwed = (result['commissionOwed'] as num?)?.toDouble() ?? 0.0;
+        AvailLoaders.successSnackBar(
+          title: 'Cash Confirmed',
+          message: updatedOwed > 0.005
+              ? 'Marked Paid in Cash. Pending platform fee balance: ${AvailFormatter.formatCurrency(updatedOwed)}.'
+              : 'Trip payment has been marked as Paid in Cash.',
+        );
+      } else {
+        AvailLoaders.warningSnackBar(
+          title: 'Cash Disputed',
+          message: 'Shipper and Admin have been notified that cash was not received.',
+        );
+      }
+    } catch (e) {
+      if (!mounted) return;
+      AvailLoaders.errorSnackBar(
+        title: 'Update Failed',
+        message: e.toString(),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _isUpdatingCashStatus = false);
+      }
+    }
+  }
+
+  void _showCashDisputeDialog(BuildContext context, BookingModel booking) {
+    String reasonText = '';
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: isDark ? const Color(0xFF1E293B) : Colors.white,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: const Row(
+          children: [
+            Icon(Iconsax.warning_2, color: Colors.red, size: 22),
+            SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                'Cash Not Received?',
+                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+              ),
+            ),
+          ],
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'This will flag the cash claim as disputed and notify the shipper to pay online or hand over cash.',
+              style: TextStyle(
+                fontSize: 12.5,
+                color: isDark ? Colors.grey.shade300 : Colors.grey.shade800,
+              ),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              onChanged: (value) => reasonText = value,
+              maxLines: 2,
+              maxLength: 200,
+              decoration: InputDecoration(
+                hintText: 'Optional note (e.g., Receiver did not pay cash)',
+                border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                contentPadding: const EdgeInsets.all(10),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            onPressed: () {
+              final note = reasonText.trim();
+              Navigator.pop(ctx);
+              _handleDriverCashAction(booking, received: false, reason: note);
+            },
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.red.shade700),
+            child: const Text(
+              'Flag Not Received',
+              style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   /// OFFICIAL RECEIPT MODAL DIALOG
   void _showOfficialReceiptDialog(BuildContext context, BookingModel booking) {
     if (!ReceiptGenerator.isReceiptEligible(booking)) {
@@ -1494,7 +1909,6 @@ class _ActiveJobDetailScreenState extends State<ActiveJobDetailScreen> {
     final netPayout = booking.driverPayout ?? (gross - commission);
     final feeRate = commissionPercent / 100.0;
     final isPaidOnline = booking.isPaidOnline;
-    final isCash = !isPaidOnline && (booking.paymentMethod ?? '').toLowerCase().contains('cash');
     final dateStr = AvailHelperFunctions.getFormattedDate(booking.timestamp);
 
     String shortId = booking.bookingId;
@@ -1587,13 +2001,25 @@ class _ActiveJobDetailScreenState extends State<ActiveJobDetailScreen> {
                       children: [
                         const Text('Payment Status:', style: TextStyle(fontSize: 11, color: Colors.grey)),
                         Text(
-                          isCash ? 'CASH ON DELIVERY' : 'PAID ONLINE',
+                          isPaidOnline
+                              ? 'PAID ONLINE'
+                              : booking.isPaidCash
+                                  ? 'PAID IN CASH'
+                                  : booking.isCashPendingConfirmation
+                                      ? 'CASH PENDING'
+                                      : booking.isCashDisputed
+                                          ? 'CASH DISPUTED'
+                                          : 'CASH ON DELIVERY',
                           style: TextStyle(
                             fontSize: 11,
                             fontWeight: FontWeight.bold,
-                            color: isCash
-                                ? (isDark ? Colors.orange.shade200 : Colors.orange.shade900)
-                                : (isDark ? Colors.blue.shade200 : Colors.blue.shade900),
+                            color: isPaidOnline
+                                ? (isDark ? Colors.blue.shade200 : Colors.blue.shade900)
+                                : booking.isPaidCash
+                                    ? (isDark ? Colors.green.shade200 : Colors.green.shade900)
+                                    : booking.isCashDisputed
+                                        ? (isDark ? Colors.red.shade200 : Colors.red.shade900)
+                                        : (isDark ? Colors.orange.shade200 : Colors.orange.shade900),
                           ),
                         ),
                       ],
@@ -2287,42 +2713,114 @@ class _ActiveJobDetailScreenState extends State<ActiveJobDetailScreen> {
                 width: double.infinity,
                 child: ElevatedButton.icon(
                   onPressed: () async {
-                    Get.back(); // Dismiss the bottom sheet
-                    Get.dialog(
-                      Center(
-                        child: Card(
-                          color: darkMode ? const Color(0xFF1E293B) : Colors.white,
-                          child: Padding(
-                            padding: const EdgeInsets.all(24.0),
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                const CircularProgressIndicator(color: Colors.green),
-                                const SizedBox(height: 16),
-                                Text(
-                                  'Settling trip & completing delivery...',
-                                  style: TextStyle(
-                                    fontWeight: FontWeight.bold,
-                                    fontSize: 13,
-                                    color: darkMode ? Colors.white : Colors.black87,
-                                  ),
+                    // Capture root navigator before closing the bottom sheet so dialog dismissal
+                    // is immune to GetX snackbar / overlay stack ordering bugs.
+                    final rootNavigator = Navigator.of(context, rootNavigator: true);
+
+                    // Dismiss the bottom sheet cleanly
+                    if (Get.isBottomSheetOpen == true) {
+                      Get.back();
+                    } else if (rootNavigator.canPop()) {
+                      rootNavigator.pop();
+                    }
+
+                    BuildContext? loaderDialogContext;
+                    var isLoaderClosed = false;
+
+                    void closeLoaderDialog() {
+                      if (isLoaderClosed) return;
+                      isLoaderClosed = true;
+                      try {
+                        if (loaderDialogContext != null && loaderDialogContext!.mounted) {
+                          Navigator.of(loaderDialogContext!, rootNavigator: true).pop();
+                        } else if (rootNavigator.canPop()) {
+                          rootNavigator.pop();
+                        }
+                      } catch (_) {
+                        if (Get.isDialogOpen == true) {
+                          Get.back();
+                        }
+                      }
+                    }
+
+                    // Show non-dismissible settlement loader using standard Flutter showDialog
+                    showDialog<void>(
+                      context: context,
+                      barrierDismissible: false,
+                      useRootNavigator: true,
+                      builder: (dialogCtx) {
+                        loaderDialogContext = dialogCtx;
+                        return PopScope(
+                          canPop: false,
+                          child: Center(
+                            child: Card(
+                              color: darkMode ? const Color(0xFF1E293B) : Colors.white,
+                              child: Padding(
+                                padding: const EdgeInsets.all(24.0),
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    const CircularProgressIndicator(color: Colors.green),
+                                    const SizedBox(height: 16),
+                                    Text(
+                                      'Settling trip & completing delivery...',
+                                      style: TextStyle(
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: 13,
+                                        color: darkMode ? Colors.white : Colors.black87,
+                                      ),
+                                    ),
+                                  ],
                                 ),
-                              ],
+                              ),
                             ),
                           ),
-                        ),
-                      ),
-                      barrierDismissible: false,
+                        );
+                      },
                     );
 
-                    widget.booking.status = 'delivered';
-                    booking.status = 'delivered';
-                    await controller.updateJobStage(booking, 'delivered');
+                    bool deliveryCompleted = false;
+                    try {
+                      // Do NOT mutate booking.status before updateJobStage so sequential
+                      // transition & geofence checks run against the true current status.
+                      deliveryCompleted = await controller.updateJobStage(
+                        booking,
+                        'delivered',
+                        showSnackbar: false,
+                      );
+                    } catch (e) {
+                      debugPrint('[DELIVERY SHEET] Unexpected error during delivery completion: $e');
+                      deliveryCompleted = false;
+                    } finally {
+                      // ALWAYS dismiss the loader BEFORE showing any snackbar or receipt dialog
+                      closeLoaderDialog();
+                    }
 
-                    if (Get.isDialogOpen == true) Get.back();
+                    if (deliveryCompleted) {
+                      widget.booking.status = 'delivered';
+                      booking.status = 'delivered';
 
-                    if (context.mounted) {
-                      _showOfficialReceiptDialog(context, booking);
+                      Get.snackbar(
+                        'Status Updated',
+                        'Trip completed & delivered successfully! 🎉',
+                        snackPosition: SnackPosition.BOTTOM,
+                        backgroundColor: Colors.green,
+                        colorText: Colors.white,
+                        duration: const Duration(seconds: 3),
+                      );
+
+                      if (context.mounted) {
+                        _showOfficialReceiptDialog(context, booking);
+                      }
+                    } else {
+                      Get.snackbar(
+                        'Delivery Not Completed',
+                        'Could not complete delivery. Please verify you are at the dropoff location with an active connection and try again.',
+                        snackPosition: SnackPosition.BOTTOM,
+                        backgroundColor: Colors.red.shade900,
+                        colorText: Colors.white,
+                        duration: const Duration(seconds: 4),
+                      );
                     }
                   },
                   icon: const Icon(Icons.check_circle, color: Colors.white, size: 20),

@@ -612,7 +612,7 @@ class _ActiveJobsScreenState extends State<ActiveJobsScreen>
     final displayId = rawDisplayId.length > 10 && !rawDisplayId.contains('-')
         ? rawDisplayId.substring(0, 8).toUpperCase()
         : rawDisplayId.toUpperCase();
-    final isCash = (booking.paymentMethod ?? '').toLowerCase().contains('cash');
+    final isPaidOnline = booking.isPaidOnline;
 
     return Container(
       margin: const EdgeInsets.only(bottom: 14),
@@ -766,24 +766,48 @@ class _ActiveJobsScreenState extends State<ActiveJobsScreen>
                         ],
                       );
                     }),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                      decoration: BoxDecoration(
-                        color: isCash
-                            ? (isDark ? Colors.orange.withValues(alpha: 0.16) : Colors.orange.shade50)
-                            : (isDark ? Colors.blue.withValues(alpha: 0.16) : Colors.blue.shade50),
-                        borderRadius: BorderRadius.circular(6),
-                      ),
-                      child: Text(
-                        isCash ? '💵 CASH ON DELIVERY' : '💳 ONLINE PAID',
-                        style: TextStyle(
-                          fontWeight: FontWeight.bold,
-                          fontSize: 9,
-                          color: isCash
-                              ? (isDark ? Colors.orange.shade200 : Colors.orange.shade900)
-                              : (isDark ? Colors.blue.shade200 : Colors.blue.shade900),
-                        ),
-                      ),
+                    Builder(
+                      builder: (_) {
+                        final Color badgeBg;
+                        final Color badgeFg;
+                        final String badgeText;
+                        if (isPaidOnline) {
+                          badgeBg = isDark ? Colors.blue.withValues(alpha: 0.16) : Colors.blue.shade50;
+                          badgeFg = isDark ? Colors.blue.shade200 : Colors.blue.shade900;
+                          badgeText = '💳 ONLINE PAID';
+                        } else if (booking.isPaidCash) {
+                          badgeBg = isDark ? Colors.teal.withValues(alpha: 0.18) : Colors.teal.shade50;
+                          badgeFg = isDark ? Colors.teal.shade200 : Colors.teal.shade900;
+                          badgeText = '💵 PAID IN CASH ✓';
+                        } else if (booking.isCashPendingConfirmation) {
+                          badgeBg = isDark ? Colors.amber.withValues(alpha: 0.18) : Colors.amber.shade50;
+                          badgeFg = isDark ? Colors.amber.shade200 : Colors.amber.shade900;
+                          badgeText = '💵 CASH PENDING';
+                        } else if (booking.isCashDisputed) {
+                          badgeBg = isDark ? Colors.red.withValues(alpha: 0.18) : Colors.red.shade50;
+                          badgeFg = isDark ? Colors.red.shade200 : Colors.red.shade900;
+                          badgeText = '⚠️ CASH DISPUTED';
+                        } else {
+                          badgeBg = isDark ? Colors.orange.withValues(alpha: 0.16) : Colors.orange.shade50;
+                          badgeFg = isDark ? Colors.orange.shade200 : Colors.orange.shade900;
+                          badgeText = '💵 CASH ON DELIVERY';
+                        }
+                        return Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: badgeBg,
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: Text(
+                            badgeText,
+                            style: TextStyle(
+                              fontWeight: FontWeight.bold,
+                              fontSize: 9,
+                              color: badgeFg,
+                            ),
+                          ),
+                        );
+                      },
                     ),
                   ],
                 ),

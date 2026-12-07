@@ -37,6 +37,11 @@ class BookingModel {
   String? paymentMethod;
   String paymentStatus;
   bool paidOnline;
+  bool paidCash;
+  DateTime? cashReportedAt;
+  String? cashConfirmedBy;
+  DateTime? cashConfirmedAt;
+  String? cashDisputeReason;
   String? paymentReference;
   String? driverPayoutStatus;
 
@@ -97,6 +102,11 @@ class BookingModel {
     this.paymentMethod = 'Cash on Delivery',
     this.paymentStatus = 'unpaid',
     this.paidOnline = false,
+    this.paidCash = false,
+    this.cashReportedAt,
+    this.cashConfirmedBy,
+    this.cashConfirmedAt,
+    this.cashDisputeReason,
     this.paymentReference,
     this.driverPayoutStatus,
     this.driverId,
@@ -124,6 +134,22 @@ class BookingModel {
       paymentStatus.toLowerCase().trim() == 'paid' ||
       ((paymentMethod ?? '').toLowerCase().contains('paystack') &&
           (paymentReference ?? '').isNotEmpty);
+
+  bool get isPaidCash =>
+      !isPaidOnline &&
+      (paidCash || paymentStatus.toLowerCase().trim() == 'paid_cash');
+
+  bool get isCashPendingConfirmation =>
+      !isPaidOnline &&
+      !isPaidCash &&
+      paymentStatus.toLowerCase().trim() == 'cash_pending_confirmation';
+
+  bool get isCashDisputed =>
+      !isPaidOnline &&
+      !isPaidCash &&
+      paymentStatus.toLowerCase().trim() == 'cash_disputed';
+
+  bool get isPaymentSettled => isPaidOnline || isPaidCash;
 
   static const Set<String> _activeNormalizedStatuses = {
     'confirmed',
@@ -238,6 +264,11 @@ class BookingModel {
       'paymentMethod': paymentMethod,
       'paymentStatus': paymentStatus,
       'paidOnline': paidOnline,
+      'paidCash': paidCash,
+      if (cashReportedAt != null) 'cashReportedAt': cashReportedAt!.toIso8601String(),
+      if (cashConfirmedBy != null) 'cashConfirmedBy': cashConfirmedBy,
+      if (cashConfirmedAt != null) 'cashConfirmedAt': cashConfirmedAt!.toIso8601String(),
+      if (cashDisputeReason != null) 'cashDisputeReason': cashDisputeReason,
       if (paymentReference != null) 'paymentReference': paymentReference,
       if (driverPayoutStatus != null) 'driverPayoutStatus': driverPayoutStatus,
       'driverId': driverId,
@@ -400,6 +431,11 @@ class BookingModel {
         paymentMethod: data['paymentMethod']?.toString() ?? 'Cash on Delivery',
         paymentStatus: (data['paymentStatus'] ?? (data['paidOnline'] == true ? 'paid' : 'unpaid')).toString(),
         paidOnline: data['paidOnline'] == true || (data['paymentStatus']?.toString().toLowerCase() == 'paid'),
+        paidCash: data['paidCash'] == true || (data['paymentStatus']?.toString().toLowerCase() == 'paid_cash'),
+        cashReportedAt: parseNullableDateTime(data['cashReportedAt']),
+        cashConfirmedBy: data['cashConfirmedBy']?.toString(),
+        cashConfirmedAt: parseNullableDateTime(data['cashConfirmedAt']),
+        cashDisputeReason: data['cashDisputeReason']?.toString(),
         paymentReference: data['paymentReference']?.toString(),
         driverPayoutStatus: data['driverPayoutStatus']?.toString(),
         driverId: data['driverId']?.toString() ??

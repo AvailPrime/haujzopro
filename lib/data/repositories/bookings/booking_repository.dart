@@ -646,6 +646,21 @@ class BookingRepository extends GetxController {
   }) async {
     try {
       final double grossFare = booking.price;
+      // For company drivers (auth UID `fleet_<id>`), financial accruals & transactions
+      // belong to the parent corporate fleet account (`booking.companyId`).
+      final String ledgerDriverId =
+          ((driverId.isEmpty || driverId.startsWith('fleet_')) &&
+                  booking.companyId != null &&
+                  booking.companyId!.trim().isNotEmpty)
+              ? booking.companyId!.trim()
+              : driverId;
+
+      debugPrint(
+        '[COMPLETE TRIP] Starting settlement booking=${booking.id} '
+        'authDriverId=$driverId ledgerDriverId=$ledgerDriverId '
+        'companyId=${booking.companyId} assignedDriverId=${booking.assignedDriverId} '
+        'assignedTruckId=${booking.assignedTruckId}',
+      );
 
       // 1. Determine dynamic platform fee and commission percentage
       double commissionFee = 0.0;
@@ -658,23 +673,43 @@ class BookingRepository extends GetxController {
             (grossFare > 0 ? (commissionFee / grossFare) * 100.0 : 15.0);
       } else {
         // Fetch dynamic pricing & rate configuration from Firestore (app_settings/pricing_config)
-        final pricingRepo = Get.isRegistered<PricingRepository>()
-            ? Get.find<PricingRepository>()
-            : Get.put(PricingRepository(), permanent: true);
-        final pricingConfig = await pricingRepo.getPricingConfig();
+        try {
+          final pricingRepo = Get.isRegistered<PricingRepository>()
+              ? Get.find<PricingRepository>()
+              : Get.put(PricingRepository(), permanent: true);
+          final pricingConfig = await pricingRepo
+              .getPricingConfig()
+              .timeout(const Duration(seconds: 5));
 
-        final categoryConfig = pricingConfig.getCategoryForDistance(booking.distance);
-        journeyCategory = categoryConfig.categoryName;
-        commissionPercent = categoryConfig.platformCommissionPercent;
+          final categoryConfig = pricingConfig.getCategoryForDistance(booking.distance);
+          journeyCategory = categoryConfig.categoryName;
+          commissionPercent = categoryConfig.platformCommissionPercent;
+        } catch (e) {
+          debugPrint('[COMPLETE TRIP] Pricing config fallback (using $commissionPercent%): $e');
+        }
         commissionFee = double.parse((grossFare * (commissionPercent / 100.0)).toStringAsFixed(2));
       }
 
       final double driverNetPayout = double.parse((grossFare - commissionFee).toStringAsFixed(2));
       final bool isPaidOnline = booking.isPaidOnline;
-      final bool isCashPayment = !isPaidOnline && (booking.paymentMethod ?? '').toLowerCase().contains('cash');
+      final String lowerPayMethod = (booking.paymentMethod ?? '').toLowerCase().trim();
+      final bool isCashPayment = !isPaidOnline &&
+          !booking.isCashDisputed &&
+          (booking.isPaidCash ||
+              booking.isCashPendingConfirmation ||
+              lowerPayMethod.isEmpty ||
+              lowerPayMethod.contains('cash') ||
+              lowerPayMethod.contains('pod'));
       final timestampMs = DateTime.now().millisecondsSinceEpoch;
 
+      // Sync computed fee breakdown onto in-memory model for immediate receipt display
+      booking.journeyCategory = journeyCategory;
+      booking.platformFee = commissionFee;
+      booking.platformCommissionPercent = commissionPercent;
+      booking.driverPayout = driverNetPayout;
+
       // 2. Mark booking as delivered in main collection
+      debugPrint('[COMPLETE TRIP] Step 1/5: Updating bookings/${booking.id} -> delivered');
       await _db.collection('bookings').doc(booking.id).update({
         'status': 'delivered',
         if (driverLocation != null) 'driverLocation': driverLocation,
@@ -690,63 +725,98 @@ class BookingRepository extends GetxController {
         if (isPaidOnline) 'driverPayoutStatus': 'ready_for_payout',
       });
 
-      // Release fleet truck and fleet driver back to 'available' and increment completed trips
+      // 3. Release fleet truck and fleet driver back to 'available' and increment completed trips
+      debugPrint('[COMPLETE TRIP] Step 2/5: Releasing fleet resources');
       await releaseFleetResources(
         companyId: booking.companyId,
-        driverId: driverId,
+        driverId: ledgerDriverId,
         assignedTruckId: booking.assignedTruckId,
         assignedDriverId: booking.assignedDriverId,
         incrementCompletedTrips: true,
       );
 
-      // 2. Update Driver's financial document
-      final driverRef = _db.collection('drivers').doc(driverId);
-      final driverSnap = await driverRef.get();
-      final driverData = driverSnap.data() ?? {};
+      // 4. Update Driver's (or Fleet Company's) financial document
+      if (ledgerDriverId.isNotEmpty) {
+        debugPrint('[COMPLETE TRIP] Step 3/5: Accruing ledger on drivers/$ledgerDriverId');
+        final driverRef = _db.collection('drivers').doc(ledgerDriverId);
+        final driverSnap = await driverRef.get();
+        final driverData = driverSnap.data() ?? {};
 
-      double currentCommissionOwed = (driverData['commissionOwed'] as num?)?.toDouble() ?? 0.0;
-      double currentGrossEarnings = (driverData['totalGrossEarnings'] as num?)?.toDouble() ?? 0.0;
-      int completedTrips = (driverData['completedTripsCount'] as num?)?.toInt() ?? 0;
+        double currentCommissionOwed = (driverData['commissionOwed'] as num?)?.toDouble() ?? 0.0;
+        double currentGrossEarnings = (driverData['totalGrossEarnings'] as num?)?.toDouble() ?? 0.0;
+        int completedTrips = (driverData['completedTripsCount'] as num?)?.toInt() ?? 0;
 
-      if (isCashPayment) {
-        currentCommissionOwed += commissionFee; // Driver collected cash, owes 5% commission to platform
+        if (isCashPayment) {
+          currentCommissionOwed += commissionFee;
+        }
+
+        currentGrossEarnings += grossFare;
+        completedTrips += 1;
+
+        try {
+          await driverRef.set({
+            'commissionOwed': currentCommissionOwed,
+            'totalGrossEarnings': currentGrossEarnings,
+            'completedTripsCount': completedTrips,
+            'isCommissionBlocked': currentCommissionOwed > 0.005, // Blocked from accepting new trips until fee is settled
+            'lastTripCompletedAt': FieldValue.serverTimestamp(),
+          }, SetOptions(merge: true));
+        } catch (e) {
+          debugPrint('[COMPLETE TRIP] Client driver ledger write warning (will reconcile via Cloud Function): $e');
+        }
+
+        // 5. Record transaction in driver's / fleet company's private transaction ledger
+        debugPrint('[COMPLETE TRIP] Step 4/5: Recording tx_${booking.id}_$timestampMs');
+        try {
+          await driverRef.collection('transactions').doc('tx_${booking.id}_$timestampMs').set({
+            'id': 'tx_${booking.id}_$timestampMs',
+            'bookingId': booking.bookingId.isNotEmpty ? booking.bookingId : booking.id,
+            'type': 'trip_earnings',
+            'paymentMethod': booking.paymentMethod,
+            'grossFare': grossFare,
+            'commissionFee': commissionFee,
+            'netPayout': driverNetPayout,
+            'status': 'completed',
+            'timestamp': FieldValue.serverTimestamp(),
+            'createdAtMs': timestampMs,
+          }, SetOptions(merge: true));
+        } catch (e) {
+          debugPrint('[COMPLETE TRIP] Client transaction write warning: $e');
+        }
+
+        // 5b. Authoritative server-side reconciliation for cash trips (guarantees commissionOwed & commissionAccrued)
+        if (isCashPayment) {
+          try {
+            await FirebaseFunctions.instance
+                .httpsCallable('syncDriverPendingCashCommissions')
+                .call()
+                .timeout(const Duration(seconds: 6));
+          } catch (e) {
+            debugPrint('[COMPLETE TRIP] Non-blocking server commission sync warning: $e');
+          }
+        }
+
+        // 6. Send Real Notification (best-effort; never block or fail delivery settlement)
+        debugPrint('[COMPLETE TRIP] Step 5/5: Sending earnings notification');
+        try {
+          await _notifRepo
+              .sendNotification(
+                driverId: ledgerDriverId,
+                title: 'Delivery Completed 🎉',
+                message: 'Trip completed! Earned ${AvailFormatter.formatCurrency(driverNetPayout)} net payout. Official receipt generated.',
+                type: 'earnings',
+                targetId: booking.id,
+              )
+              .timeout(const Duration(seconds: 3));
+        } catch (e) {
+          debugPrint('[COMPLETE TRIP] Non-blocking notification error: $e');
+        }
       }
 
-      currentGrossEarnings += grossFare;
-      completedTrips += 1;
-
-      await driverRef.set({
-        'commissionOwed': currentCommissionOwed,
-        'totalGrossEarnings': currentGrossEarnings,
-        'completedTripsCount': completedTrips,
-        'isCommissionBlocked': currentCommissionOwed > 0, // Blocked from accepting new trips until fee is settled
-        'lastTripCompletedAt': FieldValue.serverTimestamp(),
-      }, SetOptions(merge: true));
-
-      // 3. Record transaction in driver's private transaction ledger
-      await driverRef.collection('transactions').doc('tx_${booking.id}_$timestampMs').set({
-        'id': 'tx_${booking.id}_$timestampMs',
-        'bookingId': booking.bookingId.isNotEmpty ? booking.bookingId : booking.id,
-        'type': 'trip_earnings',
-        'paymentMethod': booking.paymentMethod,
-        'grossFare': grossFare,
-        'commissionFee': commissionFee,
-        'netPayout': driverNetPayout,
-        'status': 'completed',
-        'timestamp': FieldValue.serverTimestamp(),
-        'createdAtMs': timestampMs,
-      }, SetOptions(merge: true));
-
-      // Send Real Notification
-      await _notifRepo.sendNotification(
-        driverId: driverId,
-        title: 'Delivery Completed 🎉',
-        message: 'Trip completed! Earned ${AvailFormatter.formatCurrency(driverNetPayout)} net payout. Official receipt generated.',
-        type: 'earnings',
-        targetId: booking.id,
-      );
-    } catch (e) {
-      throw 'Failed to complete trip & update commission: $e';
+      debugPrint('[COMPLETE TRIP] Settlement completed successfully for booking=${booking.id}');
+    } catch (e, st) {
+      debugPrint('[COMPLETE TRIP] ERROR for booking=${booking.id}: $e\n$st');
+      rethrow;
     }
   }
 
@@ -912,6 +982,32 @@ class BookingRepository extends GetxController {
       } catch (_) {}
     } catch (e) {
       throw 'Failed to cancel trip: $e';
+    }
+  }
+
+  /// Confirm or dispute cash payment for a delivered booking via Cloud Function.
+  Future<Map<String, dynamic>> confirmCashPayment({
+    required String bookingId,
+    required bool received,
+    String reason = '',
+  }) async {
+    try {
+      final callable = FirebaseFunctions.instance.httpsCallable(
+        'confirmCashPaymentByDriver',
+      );
+      final response = await callable.call(<String, dynamic>{
+        'bookingId': bookingId,
+        'action': received ? 'confirm' : 'dispute',
+        if (reason.trim().isNotEmpty) 'reason': reason.trim(),
+      });
+      if (response.data is Map) {
+        return Map<String, dynamic>.from(response.data as Map);
+      }
+      return {'success': true};
+    } on FirebaseFunctionsException catch (e) {
+      throw e.message ?? 'Could not update cash payment status. Please try again.';
+    } catch (e) {
+      throw 'Could not update cash payment status: $e';
     }
   }
 }

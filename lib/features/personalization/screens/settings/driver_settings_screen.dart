@@ -269,7 +269,7 @@ class DriverSettingsScreen extends StatelessWidget {
                 icon: Iconsax.shield_security,
                 iconColor: Colors.teal,
                 title: 'Privacy Policy & Telematics Disclosures',
-                subtitle: 'Background GPS, camera/voice notes, Didit & Paystack notice',
+                subtitle: 'Precise GPS, camera/voice notes, Didit & Paystack notice',
                 trailing: const Icon(Iconsax.arrow_right_3, size: 14, color: Colors.grey),
                 onTap: () => Get.toNamed(AvailRoutes.privacyPolicy),
               ),

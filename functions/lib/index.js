@@ -433,6 +433,76 @@ async function settleDriverCommissionInFirestore(params) {
         createdAtMs: timestampMs,
     }, { merge: true });
 }
+/**
+ * Idempotently marks a booking as paid online via Paystack so Customer, Driver, and Admin see it immediately.
+ * Runs with Firebase Admin SDK (bypasses client Firestore Security Rules).
+ */
+async function settleBookingTripPaymentInFirestore(params) {
+    const { db, messaging, FieldValue } = getAdmin();
+    const { bookingId, userId, reference, usdAmount, ghsAmount, phone, network, channel } = params;
+    if (!bookingId || !reference)
+        return false;
+    const bookingRef = db.collection("bookings").doc(bookingId);
+    const bookingSnap = await bookingRef.get();
+    if (!bookingSnap.exists) {
+        logger.warn(`Booking ${bookingId} not found when settling trip payment ${reference}`);
+        return false;
+    }
+    const bookingData = bookingSnap.data() || {};
+    if (bookingData.paymentStatus === "paid" && bookingData.paymentReference === reference) {
+        logger.info(`Booking ${bookingId} already marked paid for reference ${reference}.`);
+        return true;
+    }
+    const normalizedStatus = (bookingData.status || "").toString().toLowerCase().trim();
+    const isDelivered = normalizedStatus === "delivered" || normalizedStatus === "completed";
+    const resolvedUsd = usdAmount > 0 ? usdAmount : Number(bookingData.price || 0);
+    const methodLabel = (channel || "").toLowerCase() === "card"
+        ? "Paystack Card (Online)"
+        : "Paystack (Online)";
+    await bookingRef.set({
+        initialPaymentMethod: bookingData.initialPaymentMethod || bookingData.paymentMethod || "Cash on Delivery",
+        paymentMethod: methodLabel,
+        paymentStatus: "paid",
+        paidOnline: true,
+        paymentReference: reference,
+        paymentChannel: channel || "paystack",
+        paymentNetwork: network || "Paystack",
+        paymentPhone: phone || "",
+        paidAmountGhs: ghsAmount,
+        paidAmountUsd: resolvedUsd,
+        paidByUserId: userId || bookingData.userId || "",
+        paidAt: FieldValue.serverTimestamp(),
+        driverPayoutStatus: isDelivered ? "ready_for_payout" : "pending_delivery",
+        updatedAt: FieldValue.serverTimestamp(),
+    }, { merge: true });
+    // Notify assigned driver immediately so they know NOT to collect cash on delivery
+    const driverId = (bookingData.driverId || "").toString().trim();
+    if (driverId) {
+        try {
+            const driverSnap = await db.collection("drivers").doc(driverId).get();
+            const fcmToken = driverSnap.data()?.fcmToken;
+            if (fcmToken) {
+                const displayId = bookingData.bookingId || bookingId;
+                await messaging.send({
+                    token: fcmToken,
+                    notification: {
+                        title: "Trip Paid Online ✅",
+                        body: `Customer paid online for Manifest #${displayId}. Do NOT collect cash on delivery.`,
+                    },
+                    data: {
+                        type: "booking_paid",
+                        bookingId,
+                        targetId: bookingId,
+                    },
+                });
+            }
+        }
+        catch (notifyErr) {
+            logger.warn(`Failed to notify driver ${driverId} of online payment:`, notifyErr?.message);
+        }
+    }
+    return true;
+}
 // ================= INITIALIZE PAYMENT =================
 exports.initializePayment = (0, https_1.onCall)(async (request) => {
     try {
@@ -443,11 +513,12 @@ exports.initializePayment = (0, https_1.onCall)(async (request) => {
         }
         const validAmount = validatePositiveAmount(amount);
         const { secretKey, publicKey } = await getPaystackKeys();
+        const isTripPayment = metadata?.type === "trip_payment" || Boolean(metadata?.bookingId);
         // Always bind payment metadata to the authenticated caller (never trust client-spoofed userId/driverId)
         const safeMetadata = {
             ...(metadata && typeof metadata === "object" ? metadata : {}),
             userId: authUid,
-            driverId: authUid,
+            ...(isTripPayment ? {} : { driverId: authUid }),
         };
         const responseData = await paystackPost("/transaction/initialize", secretKey, {
             email: String(email).trim(),
@@ -474,7 +545,7 @@ exports.initializePayment = (0, https_1.onCall)(async (request) => {
 exports.verifyPaystackPayment = (0, https_1.onCall)(async (request) => {
     try {
         const authUid = requireAuth(request);
-        const { reference, usdAmount, phone, network, type } = request.data || {};
+        const { reference, usdAmount, phone, network, type, bookingId } = request.data || {};
         const effectiveUserId = authUid;
         if (!reference || typeof reference !== "string" || !reference.trim()) {
             throw new https_1.HttpsError("invalid-argument", "Missing reference");
@@ -491,7 +562,27 @@ exports.verifyPaystackPayment = (0, https_1.onCall)(async (request) => {
                 throw new https_1.HttpsError("permission-denied", "Payment reference does not belong to this account.");
             }
             if (existingData.status === "success") {
-                if (type === "commission_settlement" || existingData.type === "commission_settlement") {
+                const existingBookingId = (bookingId || existingData.bookingId || "").toString().trim();
+                const isExistingTrip = type === "trip_payment" ||
+                    existingData.type === "trip_payment" ||
+                    Boolean(existingBookingId);
+                let bookingSettled = false;
+                if (isExistingTrip && existingBookingId) {
+                    if (!existingData.bookingId) {
+                        await paymentRef.set({ bookingId: existingBookingId, type: "trip_payment" }, { merge: true });
+                    }
+                    bookingSettled = await settleBookingTripPaymentInFirestore({
+                        bookingId: existingBookingId,
+                        userId: effectiveUserId,
+                        reference: cleanReference,
+                        usdAmount: Number(usdAmount || existingData.usdAmount || 0),
+                        ghsAmount: Number(existingData.amount || 0),
+                        phone: phone || existingData.phone,
+                        network: network || existingData.network,
+                        channel: existingData.channel,
+                    });
+                }
+                else if (type === "commission_settlement" || existingData.type === "commission_settlement") {
                     await settleDriverCommissionInFirestore({
                         driverId: effectiveUserId,
                         reference: cleanReference,
@@ -507,6 +598,8 @@ exports.verifyPaystackPayment = (0, https_1.onCall)(async (request) => {
                     status: "success",
                     reference: cleanReference,
                     amount: existingData.amount || 0,
+                    channel: existingData.channel || "",
+                    bookingSettled,
                 };
             }
         }
@@ -517,31 +610,50 @@ exports.verifyPaystackPayment = (0, https_1.onCall)(async (request) => {
         }
         // Verify Paystack transaction metadata belongs to caller (prevents replaying another user's reference)
         const meta = paymentData.metadata || {};
-        const metaOwner = String(meta.driverId || meta.userId || meta.user_id || "");
+        const metaOwner = String(meta.userId || meta.user_id || meta.driverId || "");
         if (metaOwner && metaOwner !== effectiveUserId) {
             throw new https_1.HttpsError("permission-denied", "Payment reference does not belong to this account.");
         }
         // Convert amount back from Pesewas/Kobo to normal currency
         const normalAmount = Number(paymentData.amount || 0) / 100;
-        const isCommission = type === "commission_settlement" ||
-            meta.type === "commission_settlement";
+        const resolvedBookingId = (bookingId || meta.bookingId || "").toString().trim();
+        const isTripPayment = type === "trip_payment" ||
+            meta.type === "trip_payment" ||
+            Boolean(resolvedBookingId);
+        const isCommission = !isTripPayment &&
+            (type === "commission_settlement" || meta.type === "commission_settlement");
         const resolvedUsdAmount = Number(usdAmount || meta.usdAmount || 0);
         const resolvedPhone = phone || meta.phone || paymentData.authorization?.mobile_money_number || "";
         const resolvedNetwork = network || meta.network || paymentData.authorization?.bank || "Mobile Money";
         if (paymentData.status === "success") {
             await paymentRef.set({
                 userId: effectiveUserId,
+                ...(resolvedBookingId ? { bookingId: resolvedBookingId } : {}),
                 reference: cleanReference,
                 amount: normalAmount,
                 usdAmount: resolvedUsdAmount,
-                type: isCommission ? "commission_settlement" : (meta.type || "payment"),
+                type: isTripPayment ? "trip_payment" : (isCommission ? "commission_settlement" : (meta.type || "payment")),
+                paymentMethod: isTripPayment ? "Paystack (Online)" : resolvedNetwork,
                 phone: resolvedPhone,
                 network: resolvedNetwork,
                 status: "success",
                 channel: paymentData.channel || "",
                 createdAt: FieldValue.serverTimestamp(),
             }, { merge: true });
-            if (isCommission) {
+            let bookingSettled = false;
+            if (isTripPayment && resolvedBookingId) {
+                bookingSettled = await settleBookingTripPaymentInFirestore({
+                    bookingId: resolvedBookingId,
+                    userId: effectiveUserId,
+                    reference: cleanReference,
+                    usdAmount: resolvedUsdAmount,
+                    ghsAmount: normalAmount,
+                    phone: resolvedPhone,
+                    network: resolvedNetwork,
+                    channel: paymentData.channel || "",
+                });
+            }
+            else if (isCommission) {
                 await settleDriverCommissionInFirestore({
                     driverId: effectiveUserId,
                     reference: cleanReference,
@@ -557,6 +669,7 @@ exports.verifyPaystackPayment = (0, https_1.onCall)(async (request) => {
                 status: "success",
                 ...paymentData,
                 amount: normalAmount,
+                bookingSettled,
             };
         }
         if (paymentData.status === "pending" ||
@@ -713,6 +826,7 @@ exports.chargeMobileMoney = (0, https_1.onCall)(async (request) => {
         };
         const provider = mapNetwork(network);
         const localPhone = formatLocalGhanaPhone(phone.toString());
+        const isTripPayment = metadata?.type === "trip_payment" || Boolean(metadata?.bookingId);
         const chargePayload = (phoneToUse) => ({
             email: String(email).trim(),
             amount: Math.round(validAmount * 100),
@@ -724,7 +838,7 @@ exports.chargeMobileMoney = (0, https_1.onCall)(async (request) => {
             metadata: {
                 ...(metadata && typeof metadata === "object" ? metadata : {}),
                 userId: authUid,
-                driverId: authUid,
+                ...(isTripPayment ? {} : { driverId: authUid }),
                 phone: localPhone,
                 network,
             },
@@ -776,9 +890,10 @@ exports.paystackWebhook = (0, https_1.onRequest)({ cors: false, invoker: "public
             const paymentData = event.data;
             const { db, FieldValue } = getAdmin();
             const reference = paymentData.reference;
-            const userId = paymentData.metadata?.driverId ||
-                paymentData.metadata?.userId ||
-                paymentData.metadata?.user_id ||
+            const meta = paymentData.metadata || {};
+            const userId = meta.userId ||
+                meta.user_id ||
+                meta.driverId ||
                 null;
             if (!userId) {
                 logger.warn("❌ No userId/driverId in webhook metadata");
@@ -788,28 +903,49 @@ exports.paystackWebhook = (0, https_1.onRequest)({ cors: false, invoker: "public
             const paymentRef = db.collection("Payments").doc(reference);
             const existingDoc = await paymentRef.get();
             const normalAmount = Number(paymentData.amount || 0) / 100;
-            const meta = paymentData.metadata || {};
+            const resolvedBookingId = (meta.bookingId || "").toString().trim();
+            const isTripPayment = meta.type === "trip_payment" || Boolean(resolvedBookingId);
+            const resolvedPhone = meta.phone || paymentData.authorization?.mobile_money_number || "";
+            const resolvedNetwork = meta.network || paymentData.authorization?.bank || "Mobile Money";
             if (!existingDoc.exists) {
                 await paymentRef.set({
                     userId,
+                    ...(resolvedBookingId ? { bookingId: resolvedBookingId } : {}),
                     reference,
                     amount: normalAmount,
                     usdAmount: Number(meta.usdAmount || 0),
-                    type: meta.type || "payment",
-                    phone: meta.phone || "",
-                    network: meta.network || "",
+                    type: isTripPayment ? "trip_payment" : (meta.type || "payment"),
+                    paymentMethod: isTripPayment ? "Paystack (Online)" : resolvedNetwork,
+                    phone: resolvedPhone,
+                    network: resolvedNetwork,
+                    channel: paymentData.channel || "",
                     status: "success",
                     createdAt: FieldValue.serverTimestamp(),
                 });
             }
-            if (meta.type === "commission_settlement" || meta.driverId) {
+            else if (resolvedBookingId && !existingDoc.data()?.bookingId) {
+                await paymentRef.set({ bookingId: resolvedBookingId, type: "trip_payment" }, { merge: true });
+            }
+            if (isTripPayment && resolvedBookingId) {
+                await settleBookingTripPaymentInFirestore({
+                    bookingId: resolvedBookingId,
+                    userId,
+                    reference,
+                    usdAmount: Number(meta.usdAmount || 0),
+                    ghsAmount: normalAmount,
+                    phone: resolvedPhone,
+                    network: resolvedNetwork,
+                    channel: paymentData.channel || "",
+                });
+            }
+            else if (meta.type === "commission_settlement" || meta.driverId) {
                 await settleDriverCommissionInFirestore({
                     driverId: meta.driverId || userId,
                     reference,
                     usdAmount: Number(meta.usdAmount || 0),
                     ghsAmount: normalAmount,
-                    phone: meta.phone || paymentData.authorization?.mobile_money_number || "",
-                    network: meta.network || paymentData.authorization?.bank || "Mobile Money",
+                    phone: resolvedPhone,
+                    network: resolvedNetwork,
                 });
             }
         }

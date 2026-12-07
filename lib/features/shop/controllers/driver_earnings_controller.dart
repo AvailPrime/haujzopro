@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -46,6 +47,7 @@ class DriverEarningsController extends GetxController with WidgetsBindingObserve
   final RxString pendingReference = ''.obs;
   bool _isVerifying = false;
   bool _isLaunchingPayment = false;
+  bool _isSyncingCashCommissions = false;
   Timer? _verificationTimer;
 
   final RxList<BookingModel> completedBookings = <BookingModel>[].obs;
@@ -124,6 +126,31 @@ class DriverEarningsController extends GetxController with WidgetsBindingObserve
     }
   }
 
+  Future<void> _syncPendingCashCommissionsFromServer() async {
+    if (_isSyncingCashCommissions) return;
+    final isCompanyDriver = _storage.read('is_company_driver') == true;
+    if (isCompanyDriver) return;
+    final authUser = AuthenticationRepository.instance.authUser ?? FirebaseAuth.instance.currentUser;
+    if (authUser == null || authUser.uid.startsWith('fleet_')) return;
+
+    _isSyncingCashCommissions = true;
+    try {
+      final result = await FirebaseFunctions.instance
+          .httpsCallable('syncDriverPendingCashCommissions')
+          .call()
+          .timeout(const Duration(seconds: 10));
+      if (kDebugMode) {
+        print('[EARNINGS DEBUG] Server cash commission sync result: ${result.data}');
+      }
+    } catch (e) {
+      if (kDebugMode) {
+        print('[EARNINGS DEBUG] Server cash commission sync skipped/failed: $e');
+      }
+    } finally {
+      _isSyncingCashCommissions = false;
+    }
+  }
+
   void fetchEarningsData() {
     final authUser = AuthenticationRepository.instance.authUser ?? FirebaseAuth.instance.currentUser;
     final driverId = authUser?.uid;
@@ -145,6 +172,9 @@ class DriverEarningsController extends GetxController with WidgetsBindingObserve
     if (completedBookings.isEmpty) {
       isLoading.value = true;
     }
+
+    // Reconcile any delivered/confirmed cash trips into drivers/{uid}.commissionOwed on the server
+    _syncPendingCashCommissionsFromServer();
 
     Future.delayed(const Duration(seconds: 3), () {
       if (isLoading.value) {

@@ -818,7 +818,7 @@ class DriverProfileScreen extends StatelessWidget {
                         icon: Iconsax.shield_security,
                         iconColor: Colors.teal,
                         title: 'Privacy Policy & Telematics Disclosures',
-                        subtitle: 'Prominent background location & Didit KYC notice',
+                        subtitle: 'Prominent live location & Didit KYC notice',
                         onTap: () => Get.toNamed(AvailRoutes.privacyPolicy),
                       ),
                       const Divider(height: 16),

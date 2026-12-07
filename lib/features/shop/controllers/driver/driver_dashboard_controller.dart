@@ -1436,6 +1436,51 @@ class DriverDashboardController extends GetxController {
     return BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueAzure);
   }
 
+  /// Reusable Prominent Location Access Disclosure (Google Play Location Policy compliant)
+  static Future<bool> showLocationAccessDisclosure() async {
+    final bool? acceptedDisclosure = await Get.dialog<bool>(
+      AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: const Row(
+          children: [
+            Icon(Icons.location_on_rounded, color: Color(0xFFFF6200), size: 26),
+            SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                'Location Access Disclosure',
+                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16.5),
+              ),
+            ),
+          ],
+        ),
+        content: const Text(
+          'Haujzo Pro collects your precise GPS location while you use the app to match you with nearby freight jobs, provide turn-by-turn route navigation, verify arrival within pickup and drop-off terminal geofences, and share live delivery progress with shippers during active trips.\n\n'
+          'Location sharing stops once you go offline with no active trips.',
+          style: TextStyle(fontSize: 13, height: 1.45),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Get.back(result: false),
+            child: const Text('Not Now', style: TextStyle(color: Colors.grey)),
+          ),
+          ElevatedButton(
+            onPressed: () => Get.back(result: true),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFFFF6200),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+            ),
+            child: const Text(
+              'Continue',
+              style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+            ),
+          ),
+        ],
+      ),
+      barrierDismissible: false,
+    );
+    return acceptedDisclosure == true;
+  }
+
   /// Check and Request Location Permission
   Future<void> checkLocationPermission() async {
     bool serviceEnabled = await Geolocator.isLocationServiceEnabled();
@@ -1447,48 +1492,8 @@ class DriverDashboardController extends GetxController {
 
     LocationPermission permission = await Geolocator.checkPermission();
     if (permission == LocationPermission.denied) {
-      final bool? acceptedDisclosure = await Get.dialog<bool>(
-        AlertDialog(
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-          title: const Row(
-            children: [
-              Icon(Icons.location_on_rounded, color: Color(0xFFFF6200), size: 26),
-              SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  'Location Access Disclosure',
-                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16.5),
-                ),
-              ),
-            ],
-          ),
-          content: const Text(
-            'Haujzo Pro uses your precise location while you use the app to match you with nearby freight jobs, provide turn-by-turn route navigation, verify arrival at pickup and drop-off terminals, and share live delivery progress with shippers during active trips.\n\n'
-            'Location sharing stops once you go offline with no active trips.',
-            style: TextStyle(fontSize: 13, height: 1.45),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Get.back(result: false),
-              child: const Text('Not Now', style: TextStyle(color: Colors.grey)),
-            ),
-            ElevatedButton(
-              onPressed: () => Get.back(result: true),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFFFF6200),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-              ),
-              child: const Text(
-                'Continue',
-                style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
-              ),
-            ),
-          ],
-        ),
-        barrierDismissible: false,
-      );
-
-      if (acceptedDisclosure != true) {
+      final bool acceptedDisclosure = await showLocationAccessDisclosure();
+      if (!acceptedDisclosure) {
         return;
       }
 
@@ -1504,6 +1509,23 @@ class DriverDashboardController extends GetxController {
       Get.snackbar('Permission Denied', 'Location permissions are permanently denied. Please enable them in settings.',
           snackPosition: SnackPosition.BOTTOM, backgroundColor: Colors.red, colorText: Colors.white);
       return;
+    }
+
+    // On Android 12+, notify driver non-blockingly if only Approximate location was granted
+    if (!kIsWeb) {
+      try {
+        final accuracyStatus = await Geolocator.getLocationAccuracy();
+        if (accuracyStatus == LocationAccuracyStatus.reduced) {
+          Get.snackbar(
+            'Precise Location Recommended',
+            'Approximate location is active. Enable "Use precise location" in app settings for accurate turn-by-turn navigation and pickup/drop-off geofence checks.',
+            snackPosition: SnackPosition.BOTTOM,
+            backgroundColor: Colors.orange.shade800,
+            colorText: Colors.white,
+            duration: const Duration(seconds: 5),
+          );
+        }
+      } catch (_) {}
     }
 
     try {
@@ -1903,20 +1925,29 @@ class DriverDashboardController extends GetxController {
       );
 
       final bookingRepo = Get.find<BookingRepository>();
-      final driverId = AuthenticationRepository.instance.authUser?.uid ?? FirebaseAuth.instance.currentUser?.uid ?? '';
+      final authUid = AuthenticationRepository.instance.authUser?.uid ?? FirebaseAuth.instance.currentUser?.uid ?? '';
+      final storage = GetStorage();
+      final isCompanyDriver = storage.read('is_company_driver') == true;
+      final storedCompanyId = (storage.read('company_id') ?? '').toString().trim();
+      final bookingCompanyId = (booking.companyId ?? '').trim();
+      final effectiveDriverId = isCompanyDriver
+          ? (bookingCompanyId.isNotEmpty
+              ? bookingCompanyId
+              : (storedCompanyId.isNotEmpty ? storedCompanyId : authUid))
+          : authUid;
       final freshGeo = GeoPoint(driverLatLng.latitude, driverLatLng.longitude);
 
       if (nextStatus == 'delivered') {
         await bookingRepo
-            .completeTripAndCalculateCommission(booking, driverId, driverLocation: freshGeo)
-            .timeout(const Duration(seconds: 4));
-        if (Get.isRegistered<DriverEarningsController>()) {
+            .completeTripAndCalculateCommission(booking, effectiveDriverId, driverLocation: freshGeo)
+            .timeout(const Duration(seconds: 15));
+        if (!isCompanyDriver && Get.isRegistered<DriverEarningsController>()) {
           Get.find<DriverEarningsController>().fetchEarningsData();
         }
       } else {
         await bookingRepo
             .updateBookingStatus(booking.id, nextStatus, driverLocation: freshGeo)
-            .timeout(const Duration(seconds: 4));
+            .timeout(const Duration(seconds: 10));
       }
 
       if (Get.isDialogOpen == true) Get.back();

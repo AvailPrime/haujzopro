@@ -2542,7 +2542,13 @@ class ActiveJobsController extends GetxController {
     final normTarget = getNormalizedStatus(nextStatus);
 
     // 1. Check Location Services (GPS) Enabled
-    bool serviceEnabled = await Geolocator.isLocationServiceEnabled();
+    bool serviceEnabled = false;
+    try {
+      serviceEnabled = await Geolocator.isLocationServiceEnabled()
+          .timeout(const Duration(seconds: 3), onTimeout: () => true);
+    } catch (_) {
+      serviceEnabled = true;
+    }
     if (!serviceEnabled) {
       Get.snackbar(
         'Location Required',
@@ -2571,7 +2577,8 @@ class ActiveJobsController extends GetxController {
       }
     } catch (_) {
       try {
-        final lastPos = await Geolocator.getLastKnownPosition();
+        final lastPos = await Geolocator.getLastKnownPosition()
+            .timeout(const Duration(seconds: 2), onTimeout: () => null);
         if (lastPos != null) {
           if (!kIsWeb && lastPos.isMocked) {
             isMockLocationDetected = true;
@@ -2715,51 +2722,71 @@ class ActiveJobsController extends GetxController {
     return 'confirmed';
   }
 
-  /// Advance job status to next stage in delivery lifecycle ensuring strict sequential progression and geofence verification
-  Future<void> updateJobStage(BookingModel booking, String nextStatus) async {
-    final currentStatusNorm = getNormalizedStatus(booking.status);
+  /// Advance job status to next stage in delivery lifecycle ensuring strict sequential progression and geofence verification.
+  /// Returns `true` when the transition succeeded (or queued offline), `false` if blocked or rejected by Firestore.
+  Future<bool> updateJobStage(
+    BookingModel booking,
+    String nextStatus, {
+    bool showSnackbar = true,
+  }) async {
+    final previousStatus = booking.status;
+    final currentStatusNorm = getNormalizedStatus(previousStatus);
     final targetStatusNorm = getNormalizedStatus(nextStatus);
+
+    debugPrint(
+      '[JOB STAGE] Requested transition booking=${booking.id} '
+      'from=$previousStatus ($currentStatusNorm) -> $nextStatus ($targetStatusNorm)',
+    );
 
     // 1. Strict Sequential Transition Validation (Anti-Fraud & Security Check)
     if (currentStatusNorm == 'confirmed' && targetStatusNorm != 'onthewaytopickup') {
-      Get.snackbar(
-        'Security & Fraud Protection',
-        'Invalid Stage Transition. You must first arrive at pickup location before starting trip or completing delivery.',
-        snackPosition: SnackPosition.BOTTOM,
-        backgroundColor: Colors.red.shade900,
-        colorText: Colors.white,
-        duration: const Duration(seconds: 4),
-      );
-      return;
+      if (showSnackbar) {
+        Get.snackbar(
+          'Security & Fraud Protection',
+          'Invalid Stage Transition. You must first arrive at pickup location before starting trip or completing delivery.',
+          snackPosition: SnackPosition.BOTTOM,
+          backgroundColor: Colors.red.shade900,
+          colorText: Colors.white,
+          duration: const Duration(seconds: 4),
+        );
+      }
+      return false;
     }
 
     if (currentStatusNorm == 'onthewaytopickup' && targetStatusNorm != 'intransit') {
-      Get.snackbar(
-        'Security & Fraud Protection',
-        'Invalid Stage Transition. Cargo must be confirmed loaded (In Transit) before completing delivery.',
-        snackPosition: SnackPosition.BOTTOM,
-        backgroundColor: Colors.red.shade900,
-        colorText: Colors.white,
-        duration: const Duration(seconds: 4),
-      );
-      return;
+      if (showSnackbar) {
+        Get.snackbar(
+          'Security & Fraud Protection',
+          'Invalid Stage Transition. Cargo must be confirmed loaded (In Transit) before completing delivery.',
+          snackPosition: SnackPosition.BOTTOM,
+          backgroundColor: Colors.red.shade900,
+          colorText: Colors.white,
+          duration: const Duration(seconds: 4),
+        );
+      }
+      return false;
     }
 
     if (currentStatusNorm == 'intransit' && targetStatusNorm != 'delivered') {
-      Get.snackbar(
-        'Security & Fraud Protection',
-        'Invalid Stage Transition. Active trip in transit can only transition to Delivered.',
-        snackPosition: SnackPosition.BOTTOM,
-        backgroundColor: Colors.red.shade900,
-        colorText: Colors.white,
-        duration: const Duration(seconds: 4),
-      );
-      return;
+      if (showSnackbar) {
+        Get.snackbar(
+          'Security & Fraud Protection',
+          'Invalid Stage Transition. Active trip in transit can only transition to Delivered.',
+          snackPosition: SnackPosition.BOTTOM,
+          backgroundColor: Colors.red.shade900,
+          colorText: Colors.white,
+          duration: const Duration(seconds: 4),
+        );
+      }
+      return false;
     }
 
     // 2. Strict Geofence Proximity Check
     final isInRange = await verifyProximityForStageUpdate(booking, nextStatus);
-    if (!isInRange) return;
+    if (!isInRange) {
+      debugPrint('[JOB STAGE] Blocked by proximity check for booking=${booking.id}');
+      return false;
+    }
 
     // 3. Instant optimistic UI update
     booking.status = nextStatus;
@@ -2793,42 +2820,92 @@ class ActiveJobsController extends GetxController {
 
     try {
       final bookingRepo = Get.find<BookingRepository>();
-      final driverId = AuthenticationRepository.instance.authUser?.uid ?? FirebaseAuth.instance.currentUser?.uid ?? '';
+      final authUid = AuthenticationRepository.instance.authUser?.uid ?? FirebaseAuth.instance.currentUser?.uid ?? '';
+      final isCompanyDriver = _storage.read('is_company_driver') == true;
+      final storedCompanyId = (_storage.read('company_id') ?? '').toString().trim();
+      final bookingCompanyId = (booking.companyId ?? '').trim();
+      final effectiveDriverId = isCompanyDriver
+          ? (bookingCompanyId.isNotEmpty
+              ? bookingCompanyId
+              : (storedCompanyId.isNotEmpty ? storedCompanyId : authUid))
+          : authUid;
+
       final freshPos = driverLocation.value;
       final freshGeo = freshPos != null ? GeoPoint(freshPos.latitude, freshPos.longitude) : null;
 
       if (nextStatus == 'delivered') {
         await bookingRepo
-            .completeTripAndCalculateCommission(booking, driverId, driverLocation: freshGeo)
-            .timeout(const Duration(seconds: 4));
-        if (Get.isRegistered<DriverEarningsController>()) {
+            .completeTripAndCalculateCommission(booking, effectiveDriverId, driverLocation: freshGeo)
+            .timeout(const Duration(seconds: 15));
+        if (!isCompanyDriver && Get.isRegistered<DriverEarningsController>()) {
           Get.find<DriverEarningsController>().fetchEarningsData();
         }
       } else {
         await bookingRepo
             .updateBookingStatus(booking.id, nextStatus, driverLocation: freshGeo)
-            .timeout(const Duration(seconds: 4));
+            .timeout(const Duration(seconds: 10));
       }
 
-      Get.snackbar(
-        'Status Updated',
-        nextStatus == 'delivered'
-            ? 'Trip completed & delivered successfully! 🎉'
-            : 'Trip status changed to ${nextStatus.toUpperCase()}',
-        snackPosition: SnackPosition.BOTTOM,
-        backgroundColor: Colors.green,
-        colorText: Colors.white,
-        duration: const Duration(seconds: 3),
-      );
-    } catch (_) {
-      Get.snackbar(
-        'Offline Status Updated',
-        'Trip status updated locally. Will sync automatically when network reconnects.',
-        snackPosition: SnackPosition.BOTTOM,
-        backgroundColor: Colors.teal.shade700,
-        colorText: Colors.white,
-        duration: const Duration(seconds: 3),
-      );
+      if (showSnackbar) {
+        Get.snackbar(
+          'Status Updated',
+          nextStatus == 'delivered'
+              ? 'Trip completed & delivered successfully! 🎉'
+              : 'Trip status changed to ${nextStatus.toUpperCase()}',
+          snackPosition: SnackPosition.BOTTOM,
+          backgroundColor: Colors.green,
+          colorText: Colors.white,
+          duration: const Duration(seconds: 3),
+        );
+      }
+      return true;
+    } on FirebaseException catch (e) {
+      debugPrint('[JOB STAGE] FirebaseException (${e.code}) on booking=${booking.id}: ${e.message}');
+      if (e.code == 'permission-denied' || e.code == 'failed-precondition' || e.code == 'invalid-argument') {
+        // Revert optimistic update on hard server rejection
+        booking.status = previousStatus;
+        if (rawIndex != -1 && rawIndex < _driverBookingsRaw.length) {
+          _driverBookingsRaw[rawIndex].status = previousStatus;
+        }
+        _rebuildCategorizedBookings();
+
+        if (showSnackbar) {
+          Get.snackbar(
+            'Unable to Update Status',
+            'Server rejected status update (${e.code}). Please ensure you are within geofence and try again.',
+            snackPosition: SnackPosition.BOTTOM,
+            backgroundColor: Colors.red.shade900,
+            colorText: Colors.white,
+            duration: const Duration(seconds: 4),
+          );
+        }
+        return false;
+      }
+
+      if (showSnackbar) {
+        Get.snackbar(
+          'Offline Status Updated',
+          'Trip status updated locally. Will sync automatically when network reconnects.',
+          snackPosition: SnackPosition.BOTTOM,
+          backgroundColor: Colors.teal.shade700,
+          colorText: Colors.white,
+          duration: const Duration(seconds: 3),
+        );
+      }
+      return true;
+    } catch (e) {
+      debugPrint('[JOB STAGE] Exception on booking=${booking.id}: $e');
+      if (showSnackbar) {
+        Get.snackbar(
+          'Offline Status Updated',
+          'Trip status updated locally. Will sync automatically when network reconnects.',
+          snackPosition: SnackPosition.BOTTOM,
+          backgroundColor: Colors.teal.shade700,
+          colorText: Colors.white,
+          duration: const Duration(seconds: 3),
+        );
+      }
+      return true;
     }
   }
 

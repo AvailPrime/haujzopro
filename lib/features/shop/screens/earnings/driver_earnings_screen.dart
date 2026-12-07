@@ -696,7 +696,7 @@ class DriverEarningsScreen extends StatelessWidget {
     final netPayout = breakdown['driverNetPayout'] as double;
     final percent = breakdown['commissionPercent'] as double;
     final categoryName = breakdown['categoryName'] as String;
-    final isCash = (booking.paymentMethod ?? '').toLowerCase().contains('cash');
+    final isPaidOnline = booking.isPaidOnline;
 
     return GestureDetector(
       onTap: () => Get.to(() => ActiveJobDetailScreen(booking: booking)),
@@ -733,24 +733,48 @@ class DriverEarningsScreen extends StatelessWidget {
                 ),
                 Row(
                   children: [
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                      decoration: BoxDecoration(
-                        color: isCash
-                            ? (isDark ? Colors.orange.withValues(alpha: 0.16) : Colors.orange.shade50)
-                            : (isDark ? Colors.blue.withValues(alpha: 0.16) : Colors.blue.shade50),
-                        borderRadius: BorderRadius.circular(6),
-                      ),
-                      child: Text(
-                        isCash ? 'CASH ON DELIVERY' : 'PAID ONLINE',
-                        style: TextStyle(
-                          fontWeight: FontWeight.bold,
-                          color: isCash
-                              ? (isDark ? Colors.orange.shade200 : Colors.orange.shade900)
-                              : (isDark ? Colors.blue.shade200 : Colors.blue.shade900),
-                          fontSize: 9,
-                        ),
-                      ),
+                    Builder(
+                      builder: (_) {
+                        final Color badgeBg;
+                        final Color badgeFg;
+                        final String badgeText;
+                        if (isPaidOnline) {
+                          badgeBg = isDark ? Colors.blue.withValues(alpha: 0.16) : Colors.blue.shade50;
+                          badgeFg = isDark ? Colors.blue.shade200 : Colors.blue.shade900;
+                          badgeText = 'PAID ONLINE';
+                        } else if (booking.isPaidCash) {
+                          badgeBg = isDark ? Colors.teal.withValues(alpha: 0.18) : Colors.teal.shade50;
+                          badgeFg = isDark ? Colors.teal.shade200 : Colors.teal.shade900;
+                          badgeText = 'PAID IN CASH ✓';
+                        } else if (booking.isCashPendingConfirmation) {
+                          badgeBg = isDark ? Colors.amber.withValues(alpha: 0.18) : Colors.amber.shade50;
+                          badgeFg = isDark ? Colors.amber.shade200 : Colors.amber.shade900;
+                          badgeText = 'CASH PENDING';
+                        } else if (booking.isCashDisputed) {
+                          badgeBg = isDark ? Colors.red.withValues(alpha: 0.18) : Colors.red.shade50;
+                          badgeFg = isDark ? Colors.red.shade200 : Colors.red.shade900;
+                          badgeText = 'CASH DISPUTED';
+                        } else {
+                          badgeBg = isDark ? Colors.orange.withValues(alpha: 0.16) : Colors.orange.shade50;
+                          badgeFg = isDark ? Colors.orange.shade200 : Colors.orange.shade900;
+                          badgeText = 'CASH ON DELIVERY';
+                        }
+                        return Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: badgeBg,
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: Text(
+                            badgeText,
+                            style: TextStyle(
+                              fontWeight: FontWeight.bold,
+                              color: badgeFg,
+                              fontSize: 9,
+                            ),
+                          ),
+                        );
+                      },
                     ),
                     const SizedBox(width: 6),
                     IconButton(

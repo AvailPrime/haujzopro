@@ -152,7 +152,7 @@ class _TermsOfServiceScreenState extends State<TermsOfServiceScreen>
           title: '8. Geofencing, Sequential Stage Integrity & GPS Telematics',
           icon: Iconsax.location,
           content:
-              'Continuous foreground and background GPS telematics is a mandatory condition of platform dispatch. Trips must progress strictly sequentially (Confirmed -> On the Way to Pickup -> In Transit -> Delivered) within verified GPS pickup and dropoff geofences. Using mock-location software, GPS spoofers, VPN manipulation, or attempting premature stage completion constitutes material breach and fraud.',
+              'Active foreground GPS telematics while online and during assigned trips is a mandatory condition of platform dispatch. Trips must progress strictly sequentially (Confirmed -> On the Way to Pickup -> In Transit -> Delivered) within verified GPS pickup and dropoff geofences. Using mock-location software, GPS spoofers, VPN manipulation, or attempting premature stage completion constitutes material breach and fraud.',
         ),
         _buildSectionCard(
           dark: dark,

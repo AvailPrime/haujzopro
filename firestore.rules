@@ -1198,6 +1198,7 @@ service cloud.firestore {
           'general', 'order', 'booking', 'job', 'payment', 'earnings',
           'promotion', 'security', 'chat', 'system', 'geofence',
           'booking_payment_due', 'booking_paid', 'shipper_refund', 'refund',
+          'cash_payment_reported', 'cash_payment_confirmed', 'cash_payment_disputed',
           'driver_cancelled_booking', 'kyc', 'kyb', 'verification', 'delivery', 'pod'
         ] &&
         data.isRead is bool &&
@@ -1298,16 +1299,21 @@ service cloud.firestore {
 
     function isValidNotification(data) {
       return hasOnlyAllowedFields(data, [
-          'id', 'title', 'body', 'message', 'type', 'timestamp', 'isRead', 'targetId', 'createdAt'
+          'id', 'title', 'body', 'message', 'type', 'timestamp', 'isRead', 'targetId', 'bookingId', 'createdAt'
         ]) &&
         hasRequiredFields(data, ['title', 'message', 'type', 'isRead']) &&
         isOptionalString(data, 'id', 0, 128) &&
         isValidString(data.title, 1, 160) &&
         isOptionalString(data, 'body', 0, 1000) &&
         isValidString(data.message, 1, 1000) &&
-        data.type in ['general', 'order', 'booking', 'job', 'payment', 'earnings', 'promotion', 'security', 'chat', 'system', 'geofence'] &&
+        data.type in [
+          'general', 'order', 'booking', 'job', 'payment', 'earnings',
+          'promotion', 'security', 'chat', 'system', 'geofence',
+          'booking_paid', 'cash_payment_reported', 'cash_payment_confirmed', 'cash_payment_disputed'
+        ] &&
         data.isRead is bool &&
         isOptionalString(data, 'targetId', 0, 128) &&
+        isOptionalString(data, 'bookingId', 0, 128) &&
         isOptionalTimestampOrDateString(data, 'timestamp') &&
         isOptionalTimestamp(data, 'createdAt');
     }
@@ -1647,7 +1653,11 @@ service cloud.firestore {
         // Preserved server/driver audit fields when editing an existing released pending booking
         'lastDriverCancelledAt', 'driverCancellationCount', 'driver',
         'refundStatus', 'refundReference', 'refundAmountUsd', 'refundAmountGhs',
-        'refundMethod', 'refundAccount', 'refundAccountName', 'refundFailureReason', 'refundedAt'
+        'refundMethod', 'refundAccount', 'refundAccountName', 'refundFailureReason', 'refundedAt',
+        // Cash settlement two-step audit fields
+        'paidCash', 'cashReportedByUserId', 'cashReportedAt',
+        'cashConfirmedBy', 'cashConfirmedByUid', 'cashConfirmedAt',
+        'cashDisputeReason', 'cashDisputedAt', 'cashDisputedBy', 'adminCashResolutionNote'
       ];
     }
 
@@ -1960,7 +1970,7 @@ service cloud.firestore {
         isOptionalNum(next, 'platformFee', 0, prevPrice + 0.05) &&
         isOptionalNum(next, 'platformCommissionPercent', 0, 100) &&
         isOptionalNum(next, 'driverPayout', 0, prevPrice + 0.05) &&
-        (!('driverPayoutStatus' in next) || (isPaidOnline && next.driverPayoutStatus == 'ready_for_payout')) &&
+        (!next.diff(prev).affectedKeys().hasAny(['driverPayoutStatus']) || (isPaidOnline && next.driverPayoutStatus == 'ready_for_payout')) &&
         isOptionalTimestamp(next, 'completedAt');
     }
 

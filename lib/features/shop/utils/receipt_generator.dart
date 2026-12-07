@@ -75,7 +75,23 @@ class ReceiptGenerator {
     }
 
     final netPayout = double.parse((gross - commission).toStringAsFixed(2));
-    final isCash = (booking.paymentMethod ?? '').toLowerCase().contains('cash');
+    final isPaidOnline = booking.isPaidOnline;
+    final String paymentStatusLabel = isPaidOnline
+        ? 'PAYMENT: ONLINE PAID'
+        : booking.isPaidCash
+            ? 'PAYMENT: PAID IN CASH'
+            : booking.isCashPendingConfirmation
+                ? 'PAYMENT: CASH (PENDING CONFIRM)'
+                : booking.isCashDisputed
+                    ? 'PAYMENT: CASH DISPUTED'
+                    : 'PAYMENT: CASH ON DELIVERY';
+    final PdfColor paymentStatusColor = isPaidOnline
+        ? PdfColors.blue900
+        : booking.isPaidCash
+            ? PdfColors.green900
+            : booking.isCashDisputed
+                ? PdfColors.red900
+                : PdfColors.orange900;
     final dateStr = DateFormat('dd MMM yyyy, hh:mm a').format(booking.timestamp);
 
     // Cache and load Unicode-safe bundled TTF fonts from local assets
@@ -228,11 +244,11 @@ class ReceiptGenerator {
                     ),
                   ),
                   pw.Text(
-                    isCash ? 'PAYMENT: CASH ON DELIVERY' : 'PAYMENT: ONLINE PAID',
+                    paymentStatusLabel,
                     style: pw.TextStyle(
                       fontSize: 10,
                       fontWeight: pw.FontWeight.bold,
-                      color: isCash ? PdfColors.orange900 : PdfColors.blue900,
+                      color: paymentStatusColor,
                     ),
                   ),
                 ],
