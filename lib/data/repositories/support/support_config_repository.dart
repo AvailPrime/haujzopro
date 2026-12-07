@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -19,20 +20,39 @@ class SupportConfigRepository extends GetxController {
   final Rx<SupportConfigModel> supportConfig = SupportConfigModel.defaults().obs;
 
   StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _sub;
+  StreamSubscription<User?>? _authSub;
 
   @override
   void onInit() {
     super.onInit();
-    _listenToSupportConfig();
+    if (FirebaseAuth.instance.currentUser != null) {
+      _listenToSupportConfig();
+    }
+    _authSub = FirebaseAuth.instance.authStateChanges().listen((user) {
+      if (user != null) {
+        _listenToSupportConfig();
+      } else {
+        pauseListenerOnLogout();
+      }
+    });
+  }
+
+  void pauseListenerOnLogout() {
+    _sub?.cancel();
+    _sub = null;
   }
 
   @override
   void onClose() {
     _sub?.cancel();
+    _sub = null;
+    _authSub?.cancel();
     super.onClose();
   }
 
   void _listenToSupportConfig() {
+    if (FirebaseAuth.instance.currentUser == null) return;
+    if (_sub != null) return;
     try {
       _sub = _db
           .collection('app_settings')

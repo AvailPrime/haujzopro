@@ -62,7 +62,9 @@ service cloud.firestore {
     //
     // Collection: drivers_public/{driverId}
     //   Non-PII public dispatch telemetry for shipper home-map display (no email/phone/IDs/balances).
-    //   Fields: id, driverId, vehicleType, vehicleModel, licensePlate, status, isOnline, currentLocation, heading, bearing, rating, completedTrips, lastSeen, updatedAt
+    //   Fields: id, driverId, vehicleType, vehicleModel, licensePlate, companyId, companyName, truckId, truckName,
+    //           fleetDriverId, driverName, accountType, activeBookingId, status, isOnline, currentLocation,
+    //           heading, bearing, rating, completedTrips, lastSeen, updatedAt
     //
     // Collection: bookings/{bookingId}
     //   Shipper creates in 'pending' state (requires verified + admin-approved shipper, unpaid initial state).
@@ -130,22 +132,26 @@ service cloud.firestore {
         );
     }
 
-    function isAdmin() {
-      let uPath = /databases/$(database)/documents/Users/$(request.auth.uid);
-      return isAuthenticated() && (
-        request.auth.token.get('admin', false) == true ||
+    function isAdminUid(uid) {
+      let uPath = /databases/$(database)/documents/Users/$(uid);
+      return request.auth.token.get('admin', false) == true ||
         request.auth.token.get('role', '') in ['admin', 'administrator', 'superadmin', 'super_admin'] ||
-        (exists(uPath) && isActiveAdminUser(get(uPath).data))
-      );
+        (exists(uPath) && isActiveAdminUser(get(uPath).data));
+    }
+
+    function isAdmin() {
+      return isAuthenticated() && isAdminUid(request.auth.uid);
+    }
+
+    function isSuperAdminUid(uid) {
+      let uPath = /databases/$(database)/documents/Users/$(uid);
+      return request.auth.token.get('super_admin', false) == true ||
+        request.auth.token.get('admin', false) == true ||
+        (exists(uPath) && isSuperAdminUser(get(uPath).data));
     }
 
     function isSuperAdmin() {
-      let uPath = /databases/$(database)/documents/Users/$(request.auth.uid);
-      return isAuthenticated() && (
-        request.auth.token.get('super_admin', false) == true ||
-        request.auth.token.get('admin', false) == true ||
-        (exists(uPath) && isSuperAdminUser(get(uPath).data))
-      );
+      return isAuthenticated() && isSuperAdminUid(request.auth.uid);
     }
 
     function getAdminScreens(u) {
@@ -172,30 +178,38 @@ service cloud.firestore {
         (r == 'marketing' && screenId in ['banners', 'dashboard', 'users', 'agencies', 'settings']);
     }
 
-    function hasAdminScreen(screenId) {
-      let uPath = /databases/$(database)/documents/Users/$(request.auth.uid);
-      return isSuperAdmin() || (
-        isAuthenticated() &&
-        exists(uPath) &&
+    function hasAdminScreenForUid(uid, screenId) {
+      let uPath = /databases/$(database)/documents/Users/$(uid);
+      return exists(uPath) &&
         isActiveAdminUser(get(uPath).data) &&
         (
           isAdminFullAccess(get(uPath).data) ||
           (getAdminScreens(get(uPath).data) is list && screenId in getAdminScreens(get(uPath).data)) ||
           (!('adminPermissions' in get(uPath).data) && isLegacyRoleAllowedForScreen(get(uPath).data, screenId))
-        )
+        );
+    }
+
+    function hasAdminScreen(screenId) {
+      return isAuthenticated() && (
+        isSuperAdminUid(request.auth.uid) ||
+        hasAdminScreenForUid(request.auth.uid, screenId)
       );
     }
 
-    function hasAdminComponent(componentId) {
-      let uPath = /databases/$(database)/documents/Users/$(request.auth.uid);
-      return isSuperAdmin() || (
-        isAuthenticated() &&
-        exists(uPath) &&
+    function hasAdminComponentForUid(uid, componentId) {
+      let uPath = /databases/$(database)/documents/Users/$(uid);
+      return exists(uPath) &&
         isActiveAdminUser(get(uPath).data) &&
         (
           isAdminFullAccess(get(uPath).data) ||
           (getAdminComponents(get(uPath).data) is list && componentId in getAdminComponents(get(uPath).data))
-        )
+        );
+    }
+
+    function hasAdminComponent(componentId) {
+      return isAuthenticated() && (
+        isSuperAdminUid(request.auth.uid) ||
+        hasAdminComponentForUid(request.auth.uid, componentId)
       );
     }
 
@@ -287,8 +301,7 @@ service cloud.firestore {
 
     // Checks if the authenticated driver has completed Didit verification,
     // received Admin Operations approval, has no unpaid commission debt, and is not pending deletion.
-    function isEligibleVerifiedDriver() {
-      let uid = request.auth.uid;
+    function isEligibleVerifiedDriverUid(uid) {
       let dPath = /databases/$(database)/documents/drivers/$(uid);
       let uPath = /databases/$(database)/documents/Users/$(uid);
       let hasDriver = exists(dPath);
@@ -302,11 +315,14 @@ service cloud.firestore {
         get(dPath).data.get('deletionRequested', false) != true &&
         !(get(dPath).data.get('status', 'offline') in ['suspended', 'blocked', 'disabled'])
       );
-      return isAuthenticated() &&
-        (hasDriver || hasUser) &&
+      return (hasDriver || hasUser) &&
         verified &&
         approved &&
         clearAndActive;
+    }
+
+    function isEligibleVerifiedDriver() {
+      return isAuthenticated() && isEligibleVerifiedDriverUid(request.auth.uid);
     }
 
     function isShipperDocEligible(u) {
@@ -337,20 +353,28 @@ service cloud.firestore {
 
     // Checks if the authenticated shipper has completed Didit KYC/KYB verification
     // and received Admin Operations approval for their active profile track.
+    function isEligibleVerifiedShipperUid(uid) {
+      let uPath = /databases/$(database)/documents/Users/$(uid);
+      return exists(uPath) && isShipperDocEligible(get(uPath).data);
+    }
+
     function isEligibleVerifiedShipper() {
-      let uPath = /databases/$(database)/documents/Users/$(request.auth.uid);
-      return isAuthenticated() &&
-        exists(uPath) &&
-        isShipperDocEligible(get(uPath).data);
+      return isAuthenticated() && isEligibleVerifiedShipperUid(request.auth.uid);
+    }
+
+    function isBusinessFleetDoc(companyId) {
+      let dPath = /databases/$(database)/documents/drivers/$(companyId);
+      return exists(dPath) && (
+        get(dPath).data.get('accountType', 'individual') in ['business', 'Business', 'BUSINESS'] ||
+        get(dPath).data.get('role', '') in ['business_driver', 'business', 'company']
+      );
     }
 
     function isBusinessFleetOwner(companyId) {
-      let dPath = /databases/$(database)/documents/drivers/$(companyId);
       return isOwner(companyId) &&
-        exists(dPath) && (
-          get(dPath).data.get('accountType', 'individual') in ['business', 'Business', 'BUSINESS'] ||
-          get(dPath).data.get('role', '') in ['business_driver', 'business', 'company']
-        );
+        companyId is string &&
+        companyId.size() > 0 &&
+        isBusinessFleetDoc(companyId);
     }
 
     // Server-signed Custom Token helpers for Company Drivers (minted by companyDriverLogin)
@@ -766,8 +790,12 @@ service cloud.firestore {
     }
 
     function isValidDriverPublicDoc(data, driverId) {
+      let isCompDriverToken = request.auth != null &&
+        request.auth.token.get('role', '') == 'company_driver';
       return hasOnlyAllowedFields(data, [
           'id', 'driverId', 'vehicleType', 'vehicleModel', 'licensePlate',
+          'companyId', 'companyName', 'truckId', 'truckName',
+          'fleetDriverId', 'driverName', 'accountType', 'activeBookingId',
           'status', 'isOnline', 'currentLocation', 'heading', 'bearing',
           'rating', 'completedTrips', 'lastSeen', 'updatedAt'
         ]) &&
@@ -779,6 +807,20 @@ service cloud.firestore {
         isOptionalString(data, 'vehicleType', 0, 80) &&
         isOptionalString(data, 'vehicleModel', 0, 120) &&
         isOptionalString(data, 'licensePlate', 0, 40) &&
+        isOptionalString(data, 'companyId', 0, 128) &&
+        isOptionalString(data, 'companyName', 0, 150) &&
+        isOptionalString(data, 'truckId', 0, 128) &&
+        isOptionalString(data, 'truckName', 0, 120) &&
+        isOptionalString(data, 'fleetDriverId', 0, 128) &&
+        isOptionalString(data, 'driverName', 0, 120) &&
+        isOptionalString(data, 'accountType', 0, 40) &&
+        isOptionalString(data, 'activeBookingId', 0, 128) &&
+        (
+          !isCompDriverToken || (
+            (!('companyId' in data) || data.companyId == null || data.companyId == '' || data.companyId == request.auth.token.get('companyId', '')) &&
+            (!('fleetDriverId' in data) || data.fleetDriverId == null || data.fleetDriverId == '' || data.fleetDriverId == request.auth.token.get('fleetDriverId', ''))
+          )
+        ) &&
         (!('currentLocation' in data) || data.currentLocation == null || data.currentLocation is latlng) &&
         isOptionalNum(data, 'heading', -360, 360) &&
         isOptionalNum(data, 'bearing', -360, 360) &&
@@ -1270,14 +1312,11 @@ service cloud.firestore {
       let prev = resource.data;
       let next = request.resource.data;
       let changed = next.diff(prev).affectedKeys();
-      return isValidFleetTruck(next, companyId) &&
+      return prev.get('companyId', '') == companyId &&
         changed.hasOnly(['status', 'currentBookingId', 'updatedAt']) &&
-        next.status == 'available' &&
+        next.get('status', '') == 'available' &&
         (!('currentBookingId' in next) || next.currentBookingId == null || next.currentBookingId == '') &&
-        areImmutableFieldsUnchanged([
-          'id', 'companyId', 'truckName', 'licensePlate', 'truckType', 'truckModel',
-          'capacity', 'assignedDriverId', 'assignedDriverName', 'assignedDriverPhone', 'createdAt'
-        ]);
+        isOptionalTimestamp(next, 'updatedAt');
     }
 
     function isValidCompanyDriverFleetDriverRelease(companyId) {
@@ -1286,15 +1325,24 @@ service cloud.firestore {
       let changed = next.diff(prev).affectedKeys();
       let prevTrips = (prev.get('completedTrips', 0) is int) ? prev.get('completedTrips', 0) : 0;
       let nextTrips = (next.get('completedTrips', 0) is int) ? next.get('completedTrips', 0) : 0;
-      return isValidFleetDriver(next, companyId) &&
+      return prev.get('companyId', '') == companyId &&
+        next.get('status', '') == 'available' &&
         changed.hasOnly(['status', 'currentBookingId', 'completedTrips', 'updatedAt']) &&
-        next.status == 'available' &&
         (!('currentBookingId' in next) || next.currentBookingId == null || next.currentBookingId == '') &&
-        (nextTrips == prevTrips || nextTrips == prevTrips + 1) &&
-        areImmutableFieldsUnchanged([
-          'id', 'companyId', 'fullName', 'phoneNumber', 'licenseNumber', 'licenseClass',
-          'pin', 'pinHash', 'profilePicture', 'assignedTruckId', 'assignedTruckPlate', 'rating', 'createdAt'
-        ]);
+        (!changed.hasAny(['completedTrips']) || (next.completedTrips is int && (nextTrips == prevTrips || nextTrips == prevTrips + 1))) &&
+        isOptionalTimestamp(next, 'updatedAt');
+    }
+
+    function isValidCompanyDriverDutyToggle(companyId) {
+      let prev = resource.data;
+      let next = request.resource.data;
+      let changed = next.diff(prev).affectedKeys();
+      return prev.get('companyId', '') == companyId &&
+        changed.hasOnly(['status', 'updatedAt']) &&
+        prev.get('status', 'available') in ['available', 'off_duty'] &&
+        (!('currentBookingId' in prev) || prev.currentBookingId == null || prev.currentBookingId == '') &&
+        next.get('status', '') in ['available', 'off_duty'] &&
+        isOptionalTimestamp(next, 'updatedAt');
     }
 
     function isValidNotification(data) {
@@ -1767,18 +1815,18 @@ service cloud.firestore {
         isOptionalTimestamp(next, 'updatedAt');
     }
 
+    function isValidPaymentDocForBooking(payRef, bookingId) {
+      let pPath = /databases/$(database)/documents/Payments/$(payRef);
+      return exists(pPath) &&
+        get(pPath).data.get('status', '') == 'success' &&
+        get(pPath).data.get('userId', '') == request.auth.uid &&
+        get(pPath).data.get('bookingId', '') == bookingId;
+    }
+
     function isValidShipperBookingPaymentMirror(bookingId) {
       let prev = resource.data;
       let next = request.resource.data;
       let payRef = next.get('paymentReference', '');
-      let pPath = /databases/$(database)/documents/Payments/$(payRef);
-      let paymentDocValid = payRef is string &&
-        payRef.size() > 0 &&
-        payRef.size() <= 150 &&
-        exists(pPath) &&
-        get(pPath).data.get('status', '') == 'success' &&
-        get(pPath).data.get('userId', '') == request.auth.uid &&
-        get(pPath).data.get('bookingId', '') == bookingId;
       let alreadySettledSameRef =
         prev.get('paidOnline', false) == true &&
         prev.get('paymentStatus', '') == 'paid' &&
@@ -1801,7 +1849,15 @@ service cloud.firestore {
         isOptionalNum(next, 'paidAmountUsd', 0, 10000000) &&
         isOptionalTimestampOrDateString(next, 'paidAt') &&
         isOptionalTimestamp(next, 'updatedAt') &&
-        (alreadySettledSameRef || paymentDocValid);
+        (
+          alreadySettledSameRef ||
+          (
+            payRef is string &&
+            payRef.size() > 0 &&
+            payRef.size() <= 150 &&
+            isValidPaymentDocForBooking(payRef, bookingId)
+          )
+        );
     }
 
     function isValidBookingAcceptance() {
@@ -1840,13 +1896,14 @@ service cloud.firestore {
     function isValidBookingLocationUpdate() {
       let prev = resource.data;
       let next = request.resource.data;
-      return isAssignedDriverOrCompany(prev) &&
-        prev.status in [
-          'confirmed', 'Confirmed', 'onTheWayToPickup', 'onthewaytopickup',
+      return next.diff(prev).affectedKeys().hasOnly(['driverLocation', 'driverHeading', 'driverBearing', 'lastUpdated', 'updatedAt']) &&
+        isAssignedDriverOrCompany(prev) &&
+        prev.get('status', '') in [
+          'confirmed', 'Confirmed', 'accepted', 'assigned',
+          'onTheWayToPickup', 'onthewaytopickup',
           'arrivedPickup', 'arrived_pickup', 'pickedUp', 'picked_up',
           'inTransit', 'intransit', 'in_transit'
         ] &&
-        next.diff(prev).affectedKeys().hasOnly(['driverLocation', 'driverHeading', 'driverBearing', 'lastUpdated', 'updatedAt']) &&
         (!('driverLocation' in next) || next.driverLocation == null || next.driverLocation is latlng) &&
         isOptionalNum(next, 'driverHeading', -360, 360) &&
         isOptionalNum(next, 'driverBearing', -360, 360) &&
@@ -1910,13 +1967,20 @@ service cloud.firestore {
       );
     }
 
+    function getDriverLocFromProfile(uid) {
+      let dPath = /databases/$(database)/documents/drivers/$(uid);
+      let dpPath = /databases/$(database)/documents/drivers_public/$(uid);
+      return exists(dPath)
+        ? get(dPath).data.get('currentLocation', null)
+        : (exists(dpPath) ? get(dpPath).data.get('currentLocation', null) : null);
+    }
+
     function getDriverLocForBooking(prev, next) {
-      let dPath = /databases/$(database)/documents/drivers/$(request.auth.uid);
       return ('driverLocation' in next && next.driverLocation is latlng)
         ? next.driverLocation
         : (('driverLocation' in prev && prev.driverLocation is latlng)
             ? prev.driverLocation
-            : (exists(dPath) ? get(dPath).data.get('currentLocation', null) : null));
+            : (isAuthenticated() ? getDriverLocFromProfile(request.auth.uid) : null));
     }
 
     function isOptionalStageLocationValid(prev, next) {
@@ -1974,33 +2038,130 @@ service cloud.firestore {
         isOptionalTimestamp(next, 'completedAt');
     }
 
+    function isValidPickupStageTransition(prev, next, driverLoc) {
+      return prev.get('status', '') in ['confirmed', 'Confirmed'] &&
+        next.get('status', '') in ['onTheWayToPickup', 'onthewaytopickup', 'arrivedPickup', 'arrived_pickup'] &&
+        next.diff(prev).affectedKeys().hasOnly([
+          'status', 'updatedAt', 'driverLocation', 'driverHeading', 'driverBearing', 'lastUpdated'
+        ]) &&
+        isDriverNearPickup(driverLoc, prev, getGeofenceRadiusKm('pickupRadiusMeters'));
+    }
+
+    function isValidTransitStageTransition(prev, next, driverLoc) {
+      return prev.get('status', '') in ['onTheWayToPickup', 'onthewaytopickup', 'arrivedPickup', 'arrived_pickup'] &&
+        next.get('status', '') in ['inTransit', 'intransit', 'in_transit', 'pickedUp', 'picked_up'] &&
+        next.diff(prev).affectedKeys().hasOnly([
+          'status', 'updatedAt', 'driverLocation', 'driverHeading', 'driverBearing', 'lastUpdated'
+        ]) &&
+        isDriverNearPickup(driverLoc, prev, getGeofenceRadiusKm('pickupRadiusMeters'));
+    }
+
+    function isValidForwardStageTransition(prev, next) {
+      let driverLoc = getDriverLocForBooking(prev, next);
+      return isValidPickupStageTransition(prev, next, driverLoc) ||
+        isValidTransitStageTransition(prev, next, driverLoc) ||
+        isValidDeliveryTransition(prev, next, driverLoc);
+    }
+
     function isValidSequentialStageTransition() {
       let prev = resource.data;
       let next = request.resource.data;
-      let sPrev = prev.status;
-      let sNext = next.status;
-      let driverLoc = getDriverLocForBooking(prev, next);
+      let sNext = next.get('status', '');
+      return sNext != prev.get('status', '') &&
+        sNext in [
+          'onTheWayToPickup', 'onthewaytopickup', 'arrivedPickup', 'arrived_pickup',
+          'inTransit', 'intransit', 'in_transit', 'pickedUp', 'picked_up',
+          'delivered', 'completed'
+        ] &&
+        isAssignedDriverOrCompany(prev) &&
+        isOptionalTimestamp(next, 'updatedAt') &&
+        isOptionalStageLocationValid(prev, next) &&
+        isValidForwardStageTransition(prev, next);
+    }
 
-      let toPickup =
-        sPrev in ['confirmed', 'Confirmed'] &&
-        sNext in ['onTheWayToPickup', 'onthewaytopickup', 'arrivedPickup', 'arrived_pickup'] &&
-        isDriverNearPickup(driverLoc, prev, getGeofenceRadiusKm('pickupRadiusMeters')) &&
+    // Fleet Manager mid-trip truck/driver reassignment (repower) on own active company booking
+    function isValidFleetManagerReassignment() {
+      let prev = resource.data;
+      let next = request.resource.data;
+      let allowedChanged = [
+        'assignedTruckId', 'assignedDriverId',
+        'driverName', 'driverPhone', 'driverImage', 'driverProfilePicture',
+        'vehiclePlate', 'vehicleModel', 'truckType', 'driverRating', 'updatedAt'
+      ];
+      return next.diff(prev).affectedKeys().hasOnly(allowedChanged) &&
+        prev.get('companyId', '') == request.auth.uid &&
+        isBusinessFleetOwner(request.auth.uid) &&
+        prev.get('status', '') in [
+          'confirmed', 'Confirmed', 'accepted', 'assigned',
+          'onTheWayToPickup', 'onthewaytopickup', 'arrivedPickup', 'arrived_pickup',
+          'pickedUp', 'picked_up', 'inTransit', 'intransit', 'in_transit'
+        ] &&
+        isOptionalString(next, 'assignedTruckId', 1, 128) &&
+        isOptionalString(next, 'assignedDriverId', 0, 128) &&
+        isOptionalString(next, 'driverName', 0, 120) &&
+        isOptionalString(next, 'driverPhone', 0, 50) &&
+        isOptionalString(next, 'driverImage', 0, 2048) &&
+        isOptionalString(next, 'driverProfilePicture', 0, 2048) &&
+        isOptionalString(next, 'vehiclePlate', 0, 50) &&
+        isOptionalString(next, 'vehicleModel', 0, 120) &&
+        isOptionalString(next, 'truckType', 0, 100) &&
+        isOptionalNum(next, 'driverRating', 0, 5) &&
+        isOptionalTimestamp(next, 'updatedAt');
+    }
+
+    function isValidFleetManagerOverrideToDelivered(prev, next) {
+      let prevPrice = getBookingPrice(prev);
+      let commFee = next.get('commissionFee', 0);
+      let netPay = next.get('driverNetPayout', next.get('driverPayout', 0));
+      let isPaidOnline = prev.get('paidOnline', false) == true || prev.get('paymentStatus', 'unpaid') == 'paid';
+      return prev.get('status', '') in ['inTransit', 'intransit', 'in_transit', 'pickedUp', 'picked_up'] &&
+        next.get('status', '') in ['delivered', 'completed'] &&
         next.diff(prev).affectedKeys().hasOnly([
-          'status', 'updatedAt', 'driverLocation', 'driverHeading', 'driverBearing', 'lastUpdated'
-        ]);
+          'status', 'completedAt', 'updatedAt', 'driverLocation', 'lastUpdated',
+          'journeyCategory', 'commissionFee', 'platformFee',
+          'platformCommissionPercent', 'driverNetPayout', 'driverPayout', 'driverPayoutStatus',
+          'statusUpdatedBy', 'statusOverrideReason', 'statusOverrideAt'
+        ]) &&
+        isOptionalString(next, 'journeyCategory', 0, 120) &&
+        commFee is number && commFee >= 0 && commFee <= prevPrice + 0.05 &&
+        netPay is number && netPay >= 0 && (commFee + netPay) <= prevPrice + 0.05 &&
+        isOptionalNum(next, 'platformFee', 0, prevPrice + 0.05) &&
+        isOptionalNum(next, 'platformCommissionPercent', 0, 100) &&
+        isOptionalNum(next, 'driverPayout', 0, prevPrice + 0.05) &&
+        (!next.diff(prev).affectedKeys().hasAny(['driverPayoutStatus']) || (isPaidOnline && next.driverPayoutStatus == 'ready_for_payout')) &&
+        isOptionalTimestamp(next, 'completedAt');
+    }
 
+    function isValidFleetManagerStatusOverrideBody(prev, next) {
+      let sPrev = prev.get('status', '');
+      let sNext = next.get('status', '');
+      let toPickup =
+        sPrev in ['confirmed', 'Confirmed', 'accepted', 'assigned'] &&
+        sNext in ['onTheWayToPickup', 'onthewaytopickup', 'arrivedPickup', 'arrived_pickup'] &&
+        next.diff(prev).affectedKeys().hasOnly([
+          'status', 'updatedAt', 'driverLocation', 'lastUpdated',
+          'statusUpdatedBy', 'statusOverrideReason', 'statusOverrideAt'
+        ]);
       let toTransit =
         sPrev in ['onTheWayToPickup', 'onthewaytopickup', 'arrivedPickup', 'arrived_pickup'] &&
         sNext in ['inTransit', 'intransit', 'in_transit', 'pickedUp', 'picked_up'] &&
-        isDriverNearPickup(driverLoc, prev, getGeofenceRadiusKm('pickupRadiusMeters')) &&
         next.diff(prev).affectedKeys().hasOnly([
-          'status', 'updatedAt', 'driverLocation', 'driverHeading', 'driverBearing', 'lastUpdated'
+          'status', 'updatedAt', 'driverLocation', 'lastUpdated',
+          'statusUpdatedBy', 'statusOverrideReason', 'statusOverrideAt'
         ]);
-
-      return isAssignedDriverOrCompany(prev) &&
+      return prev.get('companyId', '') == request.auth.uid &&
+        isBusinessFleetOwner(request.auth.uid) &&
+        isValidString(next.get('statusOverrideReason', ''), 3, 300) &&
+        isOptionalTimestamp(next, 'statusOverrideAt') &&
         isOptionalTimestamp(next, 'updatedAt') &&
         isOptionalStageLocationValid(prev, next) &&
-        (toPickup || toTransit || isValidDeliveryTransition(prev, next, driverLoc));
+        (toPickup || toTransit || isValidFleetManagerOverrideToDelivered(prev, next));
+    }
+
+    // Audited Fleet Manager sequential status override for dead-zone / offline-driver recovery
+    function isValidFleetManagerStatusOverride() {
+      return request.resource.data.get('statusUpdatedBy', '') == 'fleet_manager' &&
+        isValidFleetManagerStatusOverrideBody(resource.data, request.resource.data);
     }
 
     function isValidDriverCancellation() {
@@ -2020,9 +2181,12 @@ service cloud.firestore {
 
       return isAuthenticated() &&
         isSoloOrCompanyOwner &&
-        prev.status in [
-          'confirmed', 'Confirmed', 'onTheWayToPickup', 'onthewaytopickup',
-          'arrivedPickup', 'arrived_pickup', 'pickedUp', 'picked_up',
+        prev.get('status', '') in [
+          'confirmed', 'Confirmed', 'accepted', 'Accepted',
+          'assigned', 'Assigned', 'dispatched',
+          'onTheWayToPickup', 'onthewaytopickup',
+          'arrivedPickup', 'arrived_pickup', 'arrived', 'Arrived',
+          'pickedUp', 'picked_up',
           'inTransit', 'intransit', 'in_transit'
         ] &&
         next.diff(prev).affectedKeys().hasOnly(releaseFields) &&
@@ -2039,7 +2203,8 @@ service cloud.firestore {
       let next = request.resource.data;
       let changed = next.diff(resource.data).affectedKeys();
       return changed.hasOnly([
-          'status', 'driverId', 'driverName', 'driverPhone',
+          'status', 'driverId', 'assignedDriverId', 'assignedTruckId',
+          'companyId', 'companyName', 'driverName', 'driverPhone',
           'driverImage', 'driverProfilePicture',
           'vehiclePlate', 'vehicleModel', 'driverRating',
           'completedAt', 'updatedAt'
@@ -2054,6 +2219,10 @@ service cloud.firestore {
           ]
         )) &&
         (!changed.hasAny(['driverId']) || isOptionalString(next, 'driverId', 0, 128)) &&
+        (!changed.hasAny(['assignedDriverId']) || isOptionalString(next, 'assignedDriverId', 0, 128)) &&
+        (!changed.hasAny(['assignedTruckId']) || isOptionalString(next, 'assignedTruckId', 0, 128)) &&
+        (!changed.hasAny(['companyId']) || isOptionalString(next, 'companyId', 0, 128)) &&
+        (!changed.hasAny(['companyName']) || isOptionalString(next, 'companyName', 0, 150)) &&
         (!changed.hasAny(['driverName']) || isOptionalString(next, 'driverName', 0, 120)) &&
         (!changed.hasAny(['driverPhone']) || isOptionalString(next, 'driverPhone', 0, 30)) &&
         (!changed.hasAny(['driverImage']) || isOptionalString(next, 'driverImage', 0, 2048)) &&
@@ -2224,8 +2393,10 @@ service cloud.firestore {
           isValidFleetDriver(request.resource.data, driverId) &&
           areImmutableFieldsUnchanged(['id', 'companyId', 'createdAt'])
         ) || (
-          isSelfCompanyDriver(driverId, fleetDriverId) &&
-          isValidCompanyDriverFleetDriverRelease(driverId)
+          isSelfCompanyDriver(driverId, fleetDriverId) && (
+            isValidCompanyDriverFleetDriverRelease(driverId) ||
+            isValidCompanyDriverDutyToggle(driverId)
+          )
         );
         allow delete: if isBusinessFleetOwner(driverId) &&
           resource.data.get('status', 'available') != 'on_trip';
@@ -2291,7 +2462,9 @@ service cloud.firestore {
         (isSuperAdmin() || hasAdminScreen('drivers') || hasAdminScreen('transporters') || hasAdminScreen('bookings')) &&
         isValidDriverPublicDoc(request.resource.data, driverId)
       ) || isAdmin();
-      allow delete: if isOwner(driverId) || isSuperAdmin() || hasAdminScreen('drivers') || hasAdminScreen('transporters') || isAdmin();
+      allow delete: if isOwner(driverId) ||
+        (driverId.matches('^fleet_.*') && resource.data.get('companyId', '') == request.auth.uid) ||
+        isSuperAdmin() || hasAdminScreen('drivers') || hasAdminScreen('transporters') || isAdmin();
     }
 
     // 2. Users Collection (Shippers, Business Shippers, Driver Mirrors, & Admin Staff) & Subcollections
@@ -2423,14 +2596,20 @@ service cloud.firestore {
 
       // Shipper docs/edits/cancel/verified-payment-sync OR Driver operational transitions OR Authorized Admin
       allow update: if isAuthenticated() && (
-        isValidShipperBookingDocumentsUpdate() ||
-        isValidShipperBookingEdit() ||
-        isValidShipperBookingCancel() ||
-        isValidShipperBookingPaymentMirror(bookingId) ||
-        isValidBookingAcceptance() ||
+        (
+          resource.data.get('userId', '') == request.auth.uid && (
+            isValidShipperBookingDocumentsUpdate() ||
+            isValidShipperBookingCancel() ||
+            isValidShipperBookingPaymentMirror(bookingId) ||
+            isValidShipperBookingEdit()
+          )
+        ) ||
         isValidBookingLocationUpdate() ||
+        (request.resource.data.get('status', '') == 'pending' && isValidDriverCancellation()) ||
+        (request.resource.data.get('status', '') in ['confirmed', 'Confirmed'] && isValidBookingAcceptance()) ||
+        isValidFleetManagerReassignment() ||
+        isValidFleetManagerStatusOverride() ||
         isValidSequentialStageTransition() ||
-        isValidDriverCancellation() ||
         (
           (isSuperAdmin() || hasAdminScreen('bookings') || hasAdminScreen('fleet_map') || hasAdminScreen('support') || hasAdminScreen('financials')) &&
           isValidAdminBookingUpdate()

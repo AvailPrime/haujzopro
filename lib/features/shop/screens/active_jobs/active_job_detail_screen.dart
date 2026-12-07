@@ -21,6 +21,7 @@ import '../../controllers/driver_earnings_controller.dart';
 import '../../models/booking_model.dart';
 import '../../utils/receipt_generator.dart';
 import '../chat/trip_chat_screen.dart';
+import '../fleet/fleet_job_assignment_sheet.dart';
 
 class ActiveJobDetailScreen extends StatefulWidget {
   final BookingModel booking;
@@ -2353,6 +2354,19 @@ class _ActiveJobDetailScreenState extends State<ActiveJobDetailScreen> {
     final disabledBtnBg = isDarkBtn ? const Color(0xFF1E293B) : Colors.grey.shade300;
     final disabledBtnFg = isDarkBtn ? Colors.grey.shade500 : Colors.grey.shade600;
 
+    // Fleet Manager (Company Account): drivers normally execute stage progression on site;
+    // managers get Reassign, Cancel/Release, and an audited Manager Status Override panel here.
+    if (controller.isBusinessManagerForBooking(booking) && normStatus != 'delivered') {
+      return _buildFleetManagerDispatchControls(
+        context,
+        booking,
+        normStatus,
+        controller,
+        isPickupInRange: isPickupInRange,
+        isDropoffInRange: isDropoffInRange,
+      );
+    }
+
     if (normStatus == 'confirmed') {
       primaryStageButton = Column(
         children: [
@@ -2558,6 +2572,412 @@ class _ActiveJobDetailScreenState extends State<ActiveJobDetailScreen> {
             ),
         ],
       ],
+    );
+  }
+
+  /// Dedicated Fleet Manager dispatch controls inside Trip Details (never shown on Home).
+  Widget _buildFleetManagerDispatchControls(
+    BuildContext context,
+    BookingModel booking,
+    String normStatus,
+    ActiveJobsController controller, {
+    required bool isPickupInRange,
+    required bool isDropoffInRange,
+  }) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final assignedDriver = (booking.driverName ?? '').trim().isNotEmpty
+        ? booking.driverName!.trim()
+        : 'Assigned Driver';
+    final plate = (booking.vehiclePlate ?? '').trim();
+
+    String nextStageKey = 'onTheWayToPickup';
+    String nextStageLabel = '1. Arrived at Pickup Location';
+    bool truckInGeofence = isPickupInRange;
+    if (normStatus == 'onthewaytopickup') {
+      nextStageKey = 'inTransit';
+      nextStageLabel = '2. Cargo Loaded - Start Trip';
+      truckInGeofence = isPickupInRange;
+    } else if (normStatus == 'intransit') {
+      nextStageKey = 'delivered';
+      nextStageLabel = '3. Complete Delivery';
+      truckInGeofence = isDropoffInRange;
+    }
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        // Driver-owned status guidance banner
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: isDark
+                ? const Color(0xFF0F172A)
+                : const Color(0xFFF1F5F9),
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(
+              color: isDark ? const Color(0xFF334155) : const Color(0xFFCBD5E1),
+            ),
+          ),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(
+                truckInGeofence ? Iconsax.location_tick : Iconsax.buildings,
+                size: 18,
+                color: truckInGeofence ? const Color(0xFF10B981) : AvailColors.primary,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Driver-Managed Trip Status',
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 12.5,
+                        color: isDark ? Colors.white : const Color(0xFF0F172A),
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      '$assignedDriver${plate.isNotEmpty ? " ($plate)" : ""} normally updates milestones on site. Use Dispatch Controls below to reassign, cancel, or override if their phone is offline.',
+                      style: TextStyle(
+                        fontSize: 11,
+                        height: 1.35,
+                        color: isDark ? Colors.grey.shade400 : Colors.grey.shade700,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+
+        // Primary Fleet Manager Actions: Reassign + Cancel/Release
+        Row(
+          children: [
+            Expanded(
+              child: ElevatedButton.icon(
+                onPressed: () => FleetJobAssignmentSheet.show(
+                  context,
+                  booking,
+                  isReassignment: true,
+                ),
+                icon: const Icon(Iconsax.refresh_2, size: 17, color: Colors.black),
+                label: const Text(
+                  'Reassign Crew',
+                  style: TextStyle(
+                    fontWeight: FontWeight.bold,
+                    fontSize: 12.5,
+                    color: Colors.black,
+                  ),
+                ),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AvailColors.primary,
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  elevation: 0,
+                ),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: OutlinedButton.icon(
+                onPressed: () => controller.showCancelTripConfirmationDialog(context, booking),
+                icon: const Icon(Iconsax.close_circle, color: Colors.red, size: 17),
+                label: const Text(
+                  'Cancel / Release',
+                  style: TextStyle(
+                    fontWeight: FontWeight.bold,
+                    fontSize: 12.5,
+                    color: Colors.red,
+                  ),
+                ),
+                style: OutlinedButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  side: BorderSide(color: Colors.red.shade300),
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+
+        // Secondary Audited Manager Status Override Button
+        SizedBox(
+          width: double.infinity,
+          child: OutlinedButton.icon(
+            onPressed: () => _showManagerStatusOverrideSheet(
+              context,
+              booking,
+              nextStageKey: nextStageKey,
+              nextStageLabel: nextStageLabel,
+              truckInGeofence: truckInGeofence,
+              controller: controller,
+            ),
+            icon: Icon(
+              Iconsax.shield_tick,
+              size: 16,
+              color: isDark ? Colors.amber.shade300 : Colors.amber.shade800,
+            ),
+            label: Text(
+              'Manager Override: $nextStageLabel',
+              style: TextStyle(
+                fontWeight: FontWeight.bold,
+                fontSize: 12,
+                color: isDark ? Colors.amber.shade200 : Colors.amber.shade900,
+              ),
+              overflow: TextOverflow.ellipsis,
+            ),
+            style: OutlinedButton.styleFrom(
+              padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 12),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+              side: BorderSide(
+                color: Colors.amber.withValues(alpha: isDark ? 0.55 : 0.7),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// Audited Manager Status Override Sheet (mandatory reason code / note logged to Firestore).
+  void _showManagerStatusOverrideSheet(
+    BuildContext context,
+    BookingModel booking, {
+    required String nextStageKey,
+    required String nextStageLabel,
+    required bool truckInGeofence,
+    required ActiveJobsController controller,
+  }) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final presetReasons = <String>[
+      'Driver phone offline / GPS dead zone',
+      'Driver phone battery died',
+      'Confirmed arrival / handover at gate',
+      'Driver forgot to update app',
+    ];
+    String selectedReason = presetReasons.first;
+    final customCtrl = TextEditingController();
+    bool isSubmitting = false;
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (sheetCtx) {
+        return StatefulBuilder(
+          builder: (ctx, setModalState) {
+            return Padding(
+              padding: EdgeInsets.only(
+                bottom: MediaQuery.of(ctx).viewInsets.bottom,
+              ),
+              child: Container(
+                padding: const EdgeInsets.fromLTRB(20, 14, 20, 24),
+                decoration: BoxDecoration(
+                  color: isDark ? const Color(0xFF0F172A) : Colors.white,
+                  borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+                ),
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Center(
+                        child: Container(
+                          width: 42,
+                          height: 4,
+                          decoration: BoxDecoration(
+                            color: Colors.grey.withValues(alpha: 0.35),
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 14),
+                      Row(
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.all(9),
+                            decoration: BoxDecoration(
+                              color: Colors.amber.withValues(alpha: 0.16),
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: Icon(
+                              Iconsax.shield_tick,
+                              color: Colors.amber.shade700,
+                              size: 20,
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Text(
+                                  'Manager Status Override',
+                                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                                ),
+                                Text(
+                                  'Advance trip to: $nextStageLabel',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: isDark ? Colors.grey.shade400 : Colors.grey.shade600,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: (truckInGeofence ? const Color(0xFF10B981) : Colors.orange)
+                              .withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(
+                              truckInGeofence ? Iconsax.location_tick : Iconsax.warning_2,
+                              size: 16,
+                              color: truckInGeofence ? const Color(0xFF10B981) : Colors.orange,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                truckInGeofence
+                                    ? 'Assigned truck GPS is verified inside the site geofence.'
+                                    : 'Assigned truck GPS is currently outside geofence or offline. This override and reason will be logged for audit.',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
+                                  color: truckInGeofence
+                                      ? const Color(0xFF10B981)
+                                      : (isDark ? Colors.orange.shade200 : Colors.orange.shade900),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 14),
+                      const Text(
+                        'Select Audit Reason',
+                        style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5),
+                      ),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: presetReasons.map((reason) {
+                          final selected = selectedReason == reason;
+                          return ChoiceChip(
+                            label: Text(reason, style: const TextStyle(fontSize: 11.5)),
+                            selected: selected,
+                            selectedColor: AvailColors.primary.withValues(alpha: 0.25),
+                            onSelected: (_) => setModalState(() => selectedReason = reason),
+                          );
+                        }).toList(),
+                      ),
+                      const SizedBox(height: 12),
+                      TextField(
+                        controller: customCtrl,
+                        maxLength: 200,
+                        decoration: InputDecoration(
+                          hintText: 'Optional extra note (e.g. gate pass #, call time)...',
+                          hintStyle: const TextStyle(fontSize: 12),
+                          filled: true,
+                          fillColor: isDark ? const Color(0xFF1E293B) : Colors.grey.shade100,
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(12),
+                            borderSide: BorderSide.none,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 14),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: OutlinedButton(
+                              onPressed: isSubmitting ? null : () => Navigator.of(sheetCtx).pop(),
+                              style: OutlinedButton.styleFrom(
+                                padding: const EdgeInsets.symmetric(vertical: 13),
+                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                              ),
+                              child: const Text('Cancel'),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            flex: 2,
+                            child: ElevatedButton(
+                              onPressed: isSubmitting
+                                  ? null
+                                  : () async {
+                                      final extra = customCtrl.text.trim();
+                                      final combinedReason = extra.isNotEmpty
+                                          ? '$selectedReason — $extra'
+                                          : selectedReason;
+                                      setModalState(() => isSubmitting = true);
+                                      final ok = await controller.updateJobStageAsManagerOverride(
+                                        booking,
+                                        nextStageKey,
+                                        reason: combinedReason,
+                                      );
+                                      if (sheetCtx.mounted) {
+                                        if (ok) {
+                                          Navigator.of(sheetCtx).pop();
+                                        } else {
+                                          setModalState(() => isSubmitting = false);
+                                        }
+                                      }
+                                    },
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: nextStageKey == 'delivered'
+                                    ? const Color(0xFF10B981)
+                                    : AvailColors.primary,
+                                foregroundColor:
+                                    nextStageKey == 'delivered' ? Colors.white : Colors.black,
+                                padding: const EdgeInsets.symmetric(vertical: 13),
+                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                                elevation: 0,
+                              ),
+                              child: isSubmitting
+                                  ? const SizedBox(
+                                      width: 18,
+                                      height: 18,
+                                      child: CircularProgressIndicator(strokeWidth: 2),
+                                    )
+                                  : Text(
+                                      nextStageKey == 'delivered'
+                                          ? 'Confirm Delivery Override'
+                                          : 'Confirm Override',
+                                      style: const TextStyle(
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: 13,
+                                      ),
+                                    ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          },
+        );
+      },
     );
   }
 

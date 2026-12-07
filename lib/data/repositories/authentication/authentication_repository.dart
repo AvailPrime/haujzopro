@@ -11,6 +11,10 @@ import '../../../commons/widgets/loader/loaders.dart';
 import '../../../features/authentication/models/driver_model.dart';
 import '../../../features/shop/controllers/driver/driver_dashboard_controller.dart';
 import '../../../features/shop/controllers/active_jobs_controller.dart';
+import '../../../features/shop/controllers/driver_notifications_controller.dart';
+import '../../../features/shop/controllers/fleet/fleet_controller.dart';
+import '../../services/geofence_config_service.dart';
+import '../support/support_config_repository.dart';
 import '../../../routes/routes.dart';
 
 class AuthFailureException implements Exception {
@@ -165,16 +169,32 @@ class AuthenticationRepository extends GetxController {
     }
   }
 
-  Future<void> _forceUnauthorizedSignOut(String reason) async {
-    _clearCompanyDriverStorage();
+  /// Cancels all authenticated Firestore/RTDB listeners BEFORE FirebaseAuth.signOut()
+  /// to prevent spurious PERMISSION_DENIED errors & Crashlytics noise during sign-out.
+  void _stopAllUserStreamsBeforeSignOut() {
     if (Get.isRegistered<DriverDashboardController>()) {
       Get.find<DriverDashboardController>().resetOnLogout();
     }
     if (Get.isRegistered<ActiveJobsController>()) {
-      Get.find<ActiveJobsController>().activeBookings.clear();
-      Get.find<ActiveJobsController>().allBookings.clear();
-      Get.find<ActiveJobsController>().completedBookings.clear();
+      Get.find<ActiveJobsController>().resetOnLogout();
     }
+    if (Get.isRegistered<DriverNotificationsController>()) {
+      Get.find<DriverNotificationsController>().resetOnLogout();
+    }
+    if (Get.isRegistered<FleetController>()) {
+      Get.find<FleetController>().resetOnLogout();
+    }
+    if (Get.isRegistered<GeofenceConfigService>()) {
+      Get.find<GeofenceConfigService>().pauseListenerOnLogout();
+    }
+    if (Get.isRegistered<SupportConfigRepository>()) {
+      Get.find<SupportConfigRepository>().pauseListenerOnLogout();
+    }
+  }
+
+  Future<void> _forceUnauthorizedSignOut(String reason) async {
+    _clearCompanyDriverStorage();
+    _stopAllUserStreamsBeforeSignOut();
     try {
       if (_auth.currentUser != null) {
         await _auth.signOut();
@@ -200,6 +220,9 @@ class AuthenticationRepository extends GetxController {
     deviceStorage.remove('company_driver_phone');
     deviceStorage.remove('company_driver_truck_plate');
     deviceStorage.remove('company_driver_truck_id');
+    deviceStorage.remove('company_driver_truck_name');
+    deviceStorage.remove('company_driver_truck_type');
+    deviceStorage.remove('company_driver_duty_status');
     deviceStorage.remove('company_driver_license');
     deviceStorage.remove('company_driver_current_booking_id');
     deviceStorage.remove('company_phone');
@@ -558,19 +581,13 @@ class AuthenticationRepository extends GetxController {
   /// Logout Driver
   Future<void> logout() async {
     try {
-      if (deviceStorage.read('is_company_driver') != true) {
+      if (deviceStorage.read('is_company_driver') == true) {
+        await clearCompanyDriverLiveTelemetry(markOffDutyIfIdle: true);
+      } else {
         await updateDriverStatus('offline');
       }
       _clearCompanyDriverStorage();
-
-      if (Get.isRegistered<DriverDashboardController>()) {
-        Get.find<DriverDashboardController>().resetOnLogout();
-      }
-      if (Get.isRegistered<ActiveJobsController>()) {
-        Get.find<ActiveJobsController>().activeBookings.clear();
-        Get.find<ActiveJobsController>().allBookings.clear();
-        Get.find<ActiveJobsController>().completedBookings.clear();
-      }
+      _stopAllUserStreamsBeforeSignOut();
 
       if (_auth.currentUser != null) {
         await _auth.signOut();
@@ -681,14 +698,7 @@ class AuthenticationRepository extends GetxController {
       deviceStorage.remove('company_phone');
       deviceStorage.remove('cached_active_jobs_v1');
 
-      if (Get.isRegistered<DriverDashboardController>()) {
-        Get.find<DriverDashboardController>().resetOnLogout();
-      }
-      if (Get.isRegistered<ActiveJobsController>()) {
-        Get.find<ActiveJobsController>().activeBookings.clear();
-        Get.find<ActiveJobsController>().allBookings.clear();
-        Get.find<ActiveJobsController>().completedBookings.clear();
-      }
+      _stopAllUserStreamsBeforeSignOut();
     } finally {
       isDeletingAccount = false;
     }
@@ -713,16 +723,104 @@ class AuthenticationRepository extends GetxController {
     try {
       // Check if logged in as a Company Driver (Phone + PIN)
       if (deviceStorage.read('is_company_driver') == true) {
-        final driverId = (deviceStorage.read('company_driver_id') ?? '').toString();
-        final driverName = (deviceStorage.read('company_driver_name') ?? 'Fleet Driver').toString();
-        final driverPhone = (deviceStorage.read('company_driver_phone') ?? '').toString();
-        final truckPlate = (deviceStorage.read('company_driver_truck_plate') ?? '').toString();
+        final companyId = (deviceStorage.read('company_id') ?? '').toString().trim();
+        final driverId = (deviceStorage.read('company_driver_id') ?? '').toString().trim();
+        String driverName = (deviceStorage.read('company_driver_name') ?? 'Fleet Driver').toString();
+        String driverPhone = (deviceStorage.read('company_driver_phone') ?? '').toString();
+        String truckPlate = (deviceStorage.read('company_driver_truck_plate') ?? '').toString();
+        String truckId = (deviceStorage.read('company_driver_truck_id') ?? '').toString();
+        String truckName = (deviceStorage.read('company_driver_truck_name') ?? '').toString();
+        String truckType = (deviceStorage.read('company_driver_truck_type') ?? 'truck').toString();
         final companyName = (deviceStorage.read('company_name') ?? 'Fleet Company').toString();
-        final licenseNum = (deviceStorage.read('company_driver_license') ?? '').toString();
+        String licenseNum = (deviceStorage.read('company_driver_license') ?? '').toString();
+        String fleetDutyStatus = (deviceStorage.read('company_driver_duty_status') ?? 'available').toString().toLowerCase();
+
+        // Sync live fleet_drivers status & truck metadata from Firestore when available
+        if (companyId.isNotEmpty && driverId.isNotEmpty) {
+          try {
+            final snap = await _db
+                .collection('drivers')
+                .doc(companyId)
+                .collection('fleet_drivers')
+                .doc(driverId)
+                .get();
+            if (snap.exists && snap.data() != null) {
+              final data = snap.data()!;
+              fleetDutyStatus = (data['status'] ?? 'available').toString().toLowerCase().trim();
+              final freshName = (data['fullName'] ?? data['name'] ?? '').toString().trim();
+              final freshPhone = (data['phoneNumber'] ?? data['phone'] ?? '').toString().trim();
+              final freshPlate = (data['assignedTruckPlate'] ?? '').toString().trim();
+              final freshTruckId = (data['assignedTruckId'] ?? '').toString().trim();
+              final freshLicense = (data['licenseNumber'] ?? '').toString().trim();
+              final currentBookingId = (data['currentBookingId'] ?? '').toString().trim();
+
+              if (freshName.isNotEmpty) {
+                driverName = freshName;
+                deviceStorage.write('company_driver_name', freshName);
+              }
+              if (freshPhone.isNotEmpty) {
+                driverPhone = freshPhone;
+                deviceStorage.write('company_driver_phone', freshPhone);
+              }
+              if (freshPlate.isNotEmpty) {
+                truckPlate = freshPlate;
+                deviceStorage.write('company_driver_truck_plate', freshPlate);
+              }
+              if (freshTruckId.isNotEmpty) {
+                truckId = freshTruckId;
+                deviceStorage.write('company_driver_truck_id', freshTruckId);
+              }
+              if (freshLicense.isNotEmpty) {
+                licenseNum = freshLicense;
+                deviceStorage.write('company_driver_license', freshLicense);
+              }
+              if (currentBookingId.isNotEmpty) {
+                deviceStorage.write('company_driver_current_booking_id', currentBookingId);
+              } else {
+                deviceStorage.remove('company_driver_current_booking_id');
+              }
+              deviceStorage.write('company_driver_duty_status', fleetDutyStatus);
+            }
+          } catch (_) {}
+
+          if (truckId.isNotEmpty) {
+            try {
+              final truckSnap = await _db
+                  .collection('drivers')
+                  .doc(companyId)
+                  .collection('trucks')
+                  .doc(truckId)
+                  .get();
+              if (truckSnap.exists && truckSnap.data() != null) {
+                final tData = truckSnap.data()!;
+                final freshTruckName = (tData['truckName'] ?? tData['truckModel'] ?? '').toString().trim();
+                final freshTruckType = (tData['truckType'] ?? '').toString().trim();
+                final freshPlate = (tData['licensePlate'] ?? '').toString().trim();
+                if (freshTruckName.isNotEmpty) {
+                  truckName = freshTruckName;
+                  deviceStorage.write('company_driver_truck_name', freshTruckName);
+                }
+                if (freshTruckType.isNotEmpty) {
+                  truckType = freshTruckType;
+                  deviceStorage.write('company_driver_truck_type', freshTruckType);
+                }
+                if (freshPlate.isNotEmpty) {
+                  truckPlate = freshPlate;
+                  deviceStorage.write('company_driver_truck_plate', freshPlate);
+                }
+              }
+            } catch (_) {}
+          }
+        }
 
         final nameParts = driverName.split(' ');
         final firstName = nameParts.isNotEmpty ? nameParts.first : 'Fleet';
         final lastName = nameParts.length > 1 ? nameParts.sublist(1).join(' ') : 'Driver';
+        final bool isDisabled =
+            fleetDutyStatus == 'suspended' || fleetDutyStatus == 'blocked' || fleetDutyStatus == 'disabled';
+        final String mappedStatus = fleetDutyStatus == 'off_duty'
+            ? 'offline'
+            : (fleetDutyStatus == 'on_trip' ? 'busy' : 'online');
 
         return DriverModel(
           id: driverId.isNotEmpty ? driverId : (authUser?.uid ?? 'driver'),
@@ -732,12 +830,13 @@ class AuthenticationRepository extends GetxController {
           phoneNumber: driverPhone,
           licensePlate: truckPlate,
           licenseNumber: licenseNum,
-          vehicleType: 'truck',
-          status: 'online',
+          vehicleModel: truckName,
+          vehicleType: truckType.isNotEmpty ? truckType : 'truck',
+          status: mappedStatus,
           accountType: 'driver',
           companyName: companyName,
           diditVerified: true,
-          adminApprovalStatus: 'approved',
+          adminApprovalStatus: isDisabled ? 'rejected' : 'approved',
         );
       }
 
@@ -776,72 +875,254 @@ class AuthenticationRepository extends GetxController {
     }
   }
 
+  /// Removes stale single-truck office telemetry for a Corporate Fleet Owner account.
+  /// Business dispatchers should NEVER appear as a single truck on the Shipper or Admin map.
+  Future<void> clearBusinessOwnerOfficeTelemetry() async {
+    try {
+      if (deviceStorage.read('is_company_driver') == true) return;
+      final uid = authUser?.uid;
+      if (uid == null || uid.isEmpty) return;
+
+      try {
+        await FirebaseDatabase.instance.ref('drivers_live/$uid').remove();
+      } catch (_) {}
+
+      try {
+        await _db.collection('drivers_public').doc(uid).delete();
+      } catch (_) {
+        try {
+          await _db.collection('drivers_public').doc(uid).set({
+            'id': uid,
+            'driverId': uid,
+            'status': 'offline',
+            'isOnline': false,
+            'updatedAt': FieldValue.serverTimestamp(),
+          }, SetOptions(merge: true));
+        } catch (_) {}
+      }
+    } catch (_) {}
+  }
+
+  /// Cleans up live RTDB and Firestore public telemetry for the signed-in company driver.
+  Future<void> clearCompanyDriverLiveTelemetry({bool markOffDutyIfIdle = false}) async {
+    try {
+      if (deviceStorage.read('is_company_driver') != true) return;
+      final uid = authUser?.uid;
+      final companyId = (deviceStorage.read('company_id') ?? '').toString().trim();
+      final fleetDriverId = (deviceStorage.read('company_driver_id') ?? '').toString().trim();
+      final assignedTruckId = (deviceStorage.read('company_driver_truck_id') ?? '').toString().trim();
+
+      if (uid != null && uid.isNotEmpty) {
+        try {
+          await FirebaseDatabase.instance.ref('drivers_live/$uid').remove();
+        } catch (_) {}
+
+        try {
+          await _db.collection('drivers_public').doc(uid).set({
+            'id': uid,
+            'driverId': uid,
+            'status': 'offline',
+            'isOnline': false,
+            'activeBookingId': '',
+            'updatedAt': FieldValue.serverTimestamp(),
+          }, SetOptions(merge: true));
+        } catch (_) {}
+      }
+
+      if (companyId.isNotEmpty) {
+        final truckKeys = <String>{
+          if (assignedTruckId.isNotEmpty) assignedTruckId,
+          if (fleetDriverId.isNotEmpty) 'driver_$fleetDriverId',
+        };
+        for (final key in truckKeys) {
+          try {
+            await FirebaseDatabase.instance.ref('fleet_live/$companyId/$key').remove();
+          } catch (_) {}
+        }
+      }
+
+      if (markOffDutyIfIdle && companyId.isNotEmpty && fleetDriverId.isNotEmpty) {
+        try {
+          final currentBookingId = (deviceStorage.read('company_driver_current_booking_id') ?? '').toString().trim();
+          if (currentBookingId.isEmpty) {
+            await _db
+                .collection('drivers')
+                .doc(companyId)
+                .collection('fleet_drivers')
+                .doc(fleetDriverId)
+                .update({
+              'status': 'off_duty',
+              'updatedAt': FieldValue.serverTimestamp(),
+            });
+            deviceStorage.write('company_driver_duty_status', 'off_duty');
+          }
+        } catch (_) {}
+      }
+    } catch (_) {}
+  }
+
   /// Update Online / Offline status
-  Future<void> updateDriverStatus(String status) async {
+  Future<void> updateDriverStatus(String status, {bool isBusinessOwner = false}) async {
     try {
       final uid = authUser?.uid;
-      if (uid != null) {
-        await _db.collection('Users').doc(uid).set({'status': status}, SetOptions(merge: true));
-        await _db.collection('drivers').doc(uid).set({'status': status}, SetOptions(merge: true));
+      if (uid == null || uid.isEmpty) return;
+
+      // 1. Company Driver (Phone + PIN): toggle fleet_drivers status ('available' <-> 'off_duty')
+      if (deviceStorage.read('is_company_driver') == true) {
+        final companyId = (deviceStorage.read('company_id') ?? '').toString().trim();
+        final fleetDriverId = (deviceStorage.read('company_driver_id') ?? '').toString().trim();
+        final targetFleetStatus = status == 'online' ? 'available' : 'off_duty';
+
+        if (companyId.isNotEmpty && fleetDriverId.isNotEmpty) {
+          await _db
+              .collection('drivers')
+              .doc(companyId)
+              .collection('fleet_drivers')
+              .doc(fleetDriverId)
+              .update({
+            'status': targetFleetStatus,
+            'updatedAt': FieldValue.serverTimestamp(),
+          });
+          deviceStorage.write('company_driver_duty_status', targetFleetStatus);
+        }
+
+        if (status != 'online') {
+          await clearCompanyDriverLiveTelemetry();
+        }
+        return;
+      }
+
+      // 2. Solo Driver & Business Fleet Owner account status
+      await _db.collection('Users').doc(uid).set({'status': status}, SetOptions(merge: true));
+      await _db.collection('drivers').doc(uid).set({'status': status}, SetOptions(merge: true));
+
+      if (isBusinessOwner) {
+        await clearBusinessOwnerOfficeTelemetry();
+      } else if (status != 'online') {
+        try {
+          await FirebaseDatabase.instance.ref('drivers_live/$uid').remove();
+        } catch (_) {}
+        try {
+          await _db.collection('drivers_public').doc(uid).set({
+            'id': uid,
+            'driverId': uid,
+            'status': 'offline',
+            'isOnline': false,
+            'activeBookingId': '',
+            'updatedAt': FieldValue.serverTimestamp(),
+          }, SetOptions(merge: true));
+        } catch (_) {}
       }
     } catch (_) {}
   }
 
   /// Update Driver GeoPoint Location for Real-Time Tracking
-  Future<void> updateDriverLocation(GeoPoint location, {double heading = 0.0, String? activeBookingId}) async {
+  Future<void> updateDriverLocation(
+    GeoPoint location, {
+    double heading = 0.0,
+    double speedKmh = 0.0,
+    String? activeBookingId,
+    String? assignedTruckId,
+    String? licensePlate,
+    String? truckType,
+    String? truckName,
+    String? driverName,
+    bool isBusinessOwner = false,
+  }) async {
     try {
-      final uid = authUser?.uid;
-      if (uid != null) {
-        double effectiveHeading = heading;
-        final double newLat = location.latitude;
-        final double newLng = location.longitude;
+      final isCompanyDriver = deviceStorage.read('is_company_driver') == true;
+      // Corporate fleet owners manage multiple trucks from a dispatch desk and must NEVER
+      // publish their own office phone/browser GPS as a truck or overwrite a booking's truck GPS.
+      if (isBusinessOwner && !isCompanyDriver) {
+        return;
+      }
 
-        if (effectiveHeading == 0.0 || effectiveHeading.isNaN || effectiveHeading < 0) {
-          if (_lastLocation != null) {
-            final double distMeters = Geolocator.distanceBetween(
+      final uid = authUser?.uid;
+      if (uid == null || uid.isEmpty) return;
+
+      double effectiveHeading = heading;
+      final double newLat = location.latitude;
+      final double newLng = location.longitude;
+
+      if (effectiveHeading == 0.0 || effectiveHeading.isNaN || effectiveHeading < 0) {
+        if (_lastLocation != null) {
+          final double distMeters = Geolocator.distanceBetween(
+            _lastLocation!.latitude,
+            _lastLocation!.longitude,
+            newLat,
+            newLng,
+          );
+          if (distMeters >= 1.0) {
+            effectiveHeading = Geolocator.bearingBetween(
               _lastLocation!.latitude,
               _lastLocation!.longitude,
               newLat,
               newLng,
             );
-            if (distMeters >= 1.0) {
-              effectiveHeading = Geolocator.bearingBetween(
-                _lastLocation!.latitude,
-                _lastLocation!.longitude,
-                newLat,
-                newLng,
-              );
-              _lastValidHeading = effectiveHeading;
-            } else {
-              effectiveHeading = _lastValidHeading;
-            }
+            _lastValidHeading = effectiveHeading;
           } else {
             effectiveHeading = _lastValidHeading;
           }
         } else {
-          _lastValidHeading = effectiveHeading;
+          effectiveHeading = _lastValidHeading;
         }
+      } else {
+        _lastValidHeading = effectiveHeading;
+      }
 
-        _lastLocation = LatLng(newLat, newLng);
+      _lastLocation = LatLng(newLat, newLng);
 
-        // 1. High-Speed Sub-50ms Stream to Firebase Realtime Database (node: drivers_live/$uid)
+      final String cleanBookingId = (activeBookingId ?? '').trim();
+      final String effectiveStatus = cleanBookingId.isNotEmpty ? 'busy' : 'online';
+
+      if (isCompanyDriver) {
+        final companyId = (deviceStorage.read('company_id') ?? '').toString().trim();
+        final companyName = (deviceStorage.read('company_name') ?? 'Fleet Company').toString().trim();
+        final fleetDriverId = (deviceStorage.read('company_driver_id') ?? '').toString().trim();
+        final resolvedDriverName = (driverName != null && driverName.trim().isNotEmpty)
+            ? driverName.trim()
+            : (deviceStorage.read('company_driver_name') ?? 'Fleet Driver').toString().trim();
+        final resolvedTruckId = (assignedTruckId != null && assignedTruckId.trim().isNotEmpty)
+            ? assignedTruckId.trim()
+            : (deviceStorage.read('company_driver_truck_id') ?? '').toString().trim();
+        final effectiveTruckKey = resolvedTruckId.isNotEmpty
+            ? resolvedTruckId
+            : (fleetDriverId.isNotEmpty ? 'driver_$fleetDriverId' : uid);
+        final resolvedPlate = (licensePlate != null && licensePlate.trim().isNotEmpty)
+            ? licensePlate.trim()
+            : (deviceStorage.read('company_driver_truck_plate') ?? '').toString().trim();
+        final resolvedTruckName = (truckName != null && truckName.trim().isNotEmpty)
+            ? truckName.trim()
+            : (deviceStorage.read('company_driver_truck_name') ?? '').toString().trim();
+        final resolvedTruckType = (truckType != null && truckType.trim().isNotEmpty)
+            ? truckType.trim()
+            : (deviceStorage.read('company_driver_truck_type') ?? 'truck').toString().trim();
+
+        final rtdbPayload = <String, dynamic>{
+          'lat': newLat,
+          'lng': newLng,
+          'heading': effectiveHeading,
+          'bearing': effectiveHeading,
+          'speed': speedKmh,
+          'activeBookingId': cleanBookingId,
+          'isOnline': true,
+          'status': effectiveStatus,
+          'companyId': companyId,
+          'companyName': companyName,
+          'truckId': effectiveTruckKey,
+          'truckName': resolvedTruckName,
+          'licensePlate': resolvedPlate,
+          'truckType': resolvedTruckType,
+          'driverId': fleetDriverId,
+          'driverName': resolvedDriverName,
+          'accountType': 'company_driver',
+          'updatedAt': ServerValue.timestamp,
+        };
+
+        // 1a. High-speed RTDB stream on drivers_live/fleet_{driverId}
         try {
-          final rtdbRef = FirebaseDatabase.instance.ref('drivers_live/$uid');
-          rtdbRef.set({
-            'lat': newLat,
-            'lng': newLng,
-            'heading': effectiveHeading,
-            'bearing': effectiveHeading,
-            'activeBookingId': activeBookingId ?? '',
-            'updatedAt': ServerValue.timestamp,
-          }).then((_) {
-            if (kDebugMode) {
-              print('[RTDB LIVE] Updated drivers_live/$uid -> ($newLat, $newLng)');
-            }
-          }).catchError((e) {
-            if (kDebugMode) {
-              print('[RTDB ERROR] Failed writing drivers_live/$uid: $e');
-            }
+          FirebaseDatabase.instance.ref('drivers_live/$uid').set(rtdbPayload).catchError((e) {
+            if (kDebugMode) print('[RTDB ERROR] Failed writing drivers_live/$uid: $e');
           });
         } on MissingPluginException catch (e) {
           if (kDebugMode) print('[RTDB MISSING PLUGIN] $e');
@@ -849,12 +1130,38 @@ class AuthenticationRepository extends GetxController {
           if (kDebugMode) print('[RTDB WRITE ERROR] $e');
         }
 
-        // 2. Cloud Firestore Background Document Sync (drivers_public is designed for non-PII live telemetry)
+        // 1b. High-speed per-truck RTDB stream on fleet_live/{companyId}/{truckId}
+        if (companyId.isNotEmpty && effectiveTruckKey.isNotEmpty) {
+          try {
+            FirebaseDatabase.instance
+                .ref('fleet_live/$companyId/$effectiveTruckKey')
+                .set(rtdbPayload)
+                .catchError((e) {
+              if (kDebugMode) {
+                print('[RTDB ERROR] Failed writing fleet_live/$companyId/$effectiveTruckKey: $e');
+              }
+            });
+          } on MissingPluginException catch (_) {
+          } catch (_) {}
+        }
+
+        // 2. Cloud Firestore public telemetry for Shipper Home Map & fallback tracking
         try {
           await _db.collection('drivers_public').doc(uid).set({
             'id': uid,
             'driverId': uid,
-            'status': 'online',
+            'companyId': companyId,
+            'companyName': companyName,
+            'truckId': effectiveTruckKey,
+            if (resolvedTruckName.isNotEmpty) 'truckName': resolvedTruckName,
+            if (resolvedTruckName.isNotEmpty) 'vehicleModel': resolvedTruckName,
+            'fleetDriverId': fleetDriverId,
+            'driverName': resolvedDriverName,
+            if (resolvedPlate.isNotEmpty) 'licensePlate': resolvedPlate,
+            if (resolvedTruckType.isNotEmpty) 'vehicleType': resolvedTruckType,
+            'accountType': 'company_driver',
+            'activeBookingId': cleanBookingId,
+            'status': effectiveStatus,
             'isOnline': true,
             'currentLocation': location,
             'heading': effectiveHeading,
@@ -863,9 +1170,10 @@ class AuthenticationRepository extends GetxController {
           }, SetOptions(merge: true));
         } catch (_) {}
 
-        if (activeBookingId != null && activeBookingId.isNotEmpty) {
+        // 3. Direct active booking location sync for assigned shipper & manager
+        if (cleanBookingId.isNotEmpty) {
           try {
-            await _db.collection('bookings').doc(activeBookingId).update({
+            await _db.collection('bookings').doc(cleanBookingId).update({
               'driverLocation': location,
               'driverHeading': effectiveHeading,
               'driverBearing': effectiveHeading,
@@ -873,6 +1181,73 @@ class AuthenticationRepository extends GetxController {
             });
           } catch (_) {}
         }
+        return;
+      }
+
+      // Solo Individual Driver live telemetry
+      final soloRtdbPayload = <String, dynamic>{
+        'lat': newLat,
+        'lng': newLng,
+        'heading': effectiveHeading,
+        'bearing': effectiveHeading,
+        'speed': speedKmh,
+        'activeBookingId': cleanBookingId,
+        'isOnline': true,
+        'status': effectiveStatus,
+        if (licensePlate != null && licensePlate.trim().isNotEmpty) 'licensePlate': licensePlate.trim(),
+        if (truckType != null && truckType.trim().isNotEmpty) 'truckType': truckType.trim(),
+        if (driverName != null && driverName.trim().isNotEmpty) 'driverName': driverName.trim(),
+        'accountType': 'individual',
+        'updatedAt': ServerValue.timestamp,
+      };
+
+      // 1. High-Speed Sub-50ms Stream to Firebase Realtime Database (node: drivers_live/$uid)
+      try {
+        final rtdbRef = FirebaseDatabase.instance.ref('drivers_live/$uid');
+        rtdbRef.set(soloRtdbPayload).then((_) {
+          if (kDebugMode) {
+            print('[RTDB LIVE] Updated drivers_live/$uid -> ($newLat, $newLng)');
+          }
+        }).catchError((e) {
+          if (kDebugMode) {
+            print('[RTDB ERROR] Failed writing drivers_live/$uid: $e');
+          }
+        });
+      } on MissingPluginException catch (e) {
+        if (kDebugMode) print('[RTDB MISSING PLUGIN] $e');
+      } catch (e) {
+        if (kDebugMode) print('[RTDB WRITE ERROR] $e');
+      }
+
+      // 2. Cloud Firestore Background Document Sync (drivers_public is designed for non-PII live telemetry)
+      try {
+        await _db.collection('drivers_public').doc(uid).set({
+          'id': uid,
+          'driverId': uid,
+          if (driverName != null && driverName.trim().isNotEmpty) 'driverName': driverName.trim(),
+          if (truckType != null && truckType.trim().isNotEmpty) 'vehicleType': truckType.trim(),
+          if (truckName != null && truckName.trim().isNotEmpty) 'vehicleModel': truckName.trim(),
+          if (licensePlate != null && licensePlate.trim().isNotEmpty) 'licensePlate': licensePlate.trim(),
+          'accountType': 'individual',
+          'activeBookingId': cleanBookingId,
+          'status': effectiveStatus,
+          'isOnline': true,
+          'currentLocation': location,
+          'heading': effectiveHeading,
+          'bearing': effectiveHeading,
+          'updatedAt': FieldValue.serverTimestamp(),
+        }, SetOptions(merge: true));
+      } catch (_) {}
+
+      if (cleanBookingId.isNotEmpty) {
+        try {
+          await _db.collection('bookings').doc(cleanBookingId).update({
+            'driverLocation': location,
+            'driverHeading': effectiveHeading,
+            'driverBearing': effectiveHeading,
+            'lastUpdated': FieldValue.serverTimestamp(),
+          });
+        } catch (_) {}
       }
     } catch (_) {}
   }

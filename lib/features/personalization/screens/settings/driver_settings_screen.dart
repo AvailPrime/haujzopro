@@ -14,6 +14,7 @@ import '../../../../utils/formatters/formatter.dart';
 import '../../../shop/controllers/driver_earnings_controller.dart';
 import '../../controllers/driver_profile_controller.dart';
 import '../../controllers/localization_controller.dart';
+import '../../widgets/driver_availability_card.dart';
 
 class DriverSettingsScreen extends StatelessWidget {
   const DriverSettingsScreen({super.key});
@@ -57,6 +58,12 @@ class DriverSettingsScreen extends StatelessWidget {
           children: [
             // 0. Account Summary Banner
             _buildAccountContextCard(profileCtrl),
+
+            const SizedBox(height: 16),
+
+            // 0.5 Duty & Online Availability Toggle
+            _buildSectionHeader('Availability & Duty Status', Iconsax.radar_2),
+            const DriverAvailabilityCard(),
 
             const SizedBox(height: 20),
 

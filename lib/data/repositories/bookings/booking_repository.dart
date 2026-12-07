@@ -601,11 +601,111 @@ class BookingRepository extends GetxController {
     }
   }
 
+  /// Reassign an active fleet booking to another available truck & driver (Fleet Manager repower).
+  Future<void> reassignFleetBooking({
+    required BookingModel booking,
+    required String companyId,
+    required String newTruckId,
+    required String newDriverName,
+    required String newDriverPhone,
+    required String newVehiclePlate,
+    required String newVehicleModel,
+    required String newTruckType,
+    String? newAssignedDriverId,
+    double newDriverRating = 5.0,
+    String? newDriverImage,
+  }) async {
+    try {
+      final batch = _db.batch();
+
+      // 1. Release previous truck and driver if different
+      final oldTruckId = (booking.assignedTruckId ?? '').trim();
+      final oldDriverId = (booking.assignedDriverId ?? '').trim();
+
+      if (oldTruckId.isNotEmpty && oldTruckId != newTruckId) {
+        final oldTruckRef = _db
+            .collection('drivers')
+            .doc(companyId)
+            .collection('trucks')
+            .doc(oldTruckId);
+        batch.set(oldTruckRef, {
+          'status': 'available',
+          'currentBookingId': null,
+          'updatedAt': FieldValue.serverTimestamp(),
+        }, SetOptions(merge: true));
+      }
+
+      if (oldDriverId.isNotEmpty &&
+          oldDriverId != companyId &&
+          oldDriverId != (newAssignedDriverId ?? '').trim()) {
+        final oldDriverRef = _db
+            .collection('drivers')
+            .doc(companyId)
+            .collection('fleet_drivers')
+            .doc(oldDriverId);
+        batch.set(oldDriverRef, {
+          'status': 'available',
+          'currentBookingId': null,
+          'updatedAt': FieldValue.serverTimestamp(),
+        }, SetOptions(merge: true));
+      }
+
+      // 2. Lock new truck and driver as on_trip
+      if (newTruckId.trim().isNotEmpty) {
+        final newTruckRef = _db
+            .collection('drivers')
+            .doc(companyId)
+            .collection('trucks')
+            .doc(newTruckId.trim());
+        batch.set(newTruckRef, {
+          'status': 'on_trip',
+          'currentBookingId': booking.id,
+          'updatedAt': FieldValue.serverTimestamp(),
+        }, SetOptions(merge: true));
+      }
+
+      if (newAssignedDriverId != null && newAssignedDriverId.trim().isNotEmpty) {
+        final newDriverRef = _db
+            .collection('drivers')
+            .doc(companyId)
+            .collection('fleet_drivers')
+            .doc(newAssignedDriverId.trim());
+        batch.set(newDriverRef, {
+          'status': 'on_trip',
+          'currentBookingId': booking.id,
+          'updatedAt': FieldValue.serverTimestamp(),
+        }, SetOptions(merge: true));
+      }
+
+      // 3. Update booking assignment fields (authorized by isValidFleetManagerReassignment rule)
+      final bookingRef = _db.collection('bookings').doc(booking.id);
+      batch.update(bookingRef, {
+        'assignedTruckId': newTruckId.trim(),
+        'assignedDriverId': (newAssignedDriverId ?? '').trim(),
+        'driverName': newDriverName,
+        'driverPhone': newDriverPhone,
+        'driverImage': (newDriverImage ?? '').trim(),
+        'driverProfilePicture': (newDriverImage ?? '').trim(),
+        'vehiclePlate': newVehiclePlate,
+        'vehicleModel': newVehicleModel,
+        'truckType': newTruckType,
+        'driverRating': newDriverRating,
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+
+      await batch.commit();
+    } catch (e) {
+      throw 'Failed to reassign fleet shipment: $e';
+    }
+  }
+
   /// Update booking status (e.g. 'onTheWayToPickup', 'pickedUp', 'inTransit', 'delivered')
   Future<void> updateBookingStatus(
     String bookingId,
     String status, {
     GeoPoint? driverLocation,
+    String? statusUpdatedBy,
+    String? statusOverrideReason,
   }) async {
     try {
       await _db.collection('bookings').doc(bookingId).update({
@@ -613,6 +713,12 @@ class BookingRepository extends GetxController {
         if (driverLocation != null) 'driverLocation': driverLocation,
         if (driverLocation != null) 'lastUpdated': FieldValue.serverTimestamp(),
         if (status == 'delivered' || status == 'completed') 'completedAt': FieldValue.serverTimestamp(),
+        if (statusUpdatedBy != null && statusUpdatedBy.trim().isNotEmpty)
+          'statusUpdatedBy': statusUpdatedBy.trim(),
+        if (statusOverrideReason != null && statusOverrideReason.trim().isNotEmpty) ...{
+          'statusOverrideReason': statusOverrideReason.trim(),
+          'statusOverrideAt': FieldValue.serverTimestamp(),
+        },
         'updatedAt': FieldValue.serverTimestamp(),
       });
 
@@ -643,6 +749,8 @@ class BookingRepository extends GetxController {
     BookingModel booking,
     String driverId, {
     GeoPoint? driverLocation,
+    String? statusUpdatedBy,
+    String? statusOverrideReason,
   }) async {
     try {
       final double grossFare = booking.price;
@@ -723,6 +831,12 @@ class BookingRepository extends GetxController {
         'driverNetPayout': driverNetPayout,
         'driverPayout': driverNetPayout,
         if (isPaidOnline) 'driverPayoutStatus': 'ready_for_payout',
+        if (statusUpdatedBy != null && statusUpdatedBy.trim().isNotEmpty)
+          'statusUpdatedBy': statusUpdatedBy.trim(),
+        if (statusOverrideReason != null && statusOverrideReason.trim().isNotEmpty) ...{
+          'statusOverrideReason': statusOverrideReason.trim(),
+          'statusOverrideAt': FieldValue.serverTimestamp(),
+        },
       });
 
       // 3. Release fleet truck and fleet driver back to 'available' and increment completed trips
@@ -913,7 +1027,29 @@ class BookingRepository extends GetxController {
       final effectiveTruckId = booking.assignedTruckId ?? bookingData['assignedTruckId']?.toString();
       final effectiveDriverId = booking.assignedDriverId ?? bookingData['assignedDriverId']?.toString();
 
-      // Release fleet truck and driver back to 'available'
+      // 1. Reset main booking in global pool to pending FIRST so a rejected/offline update
+      //    never leaves duplicate cancelled_trips history or prematurely releases fleet resources.
+      await _db.collection('bookings').doc(targetDocId).update({
+        'status': 'pending',
+        'driverId': FieldValue.delete(),
+        'driver_id': FieldValue.delete(),
+        'assignedDriverId': FieldValue.delete(),
+        'assignedTruckId': FieldValue.delete(),
+        'companyId': FieldValue.delete(),
+        'companyName': FieldValue.delete(),
+        'driver': FieldValue.delete(),
+        'driverName': FieldValue.delete(),
+        'driverPhone': FieldValue.delete(),
+        'driverImage': FieldValue.delete(),
+        'driverProfilePicture': FieldValue.delete(),
+        'vehiclePlate': FieldValue.delete(),
+        'vehicleModel': FieldValue.delete(),
+        'driverRating': FieldValue.delete(),
+        'chatSessionId': FieldValue.delete(),
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+
+      // 2. Release fleet truck and driver back to 'available'
       await releaseFleetResources(
         companyId: effectiveCompanyId,
         driverId: driverId,
@@ -924,7 +1060,7 @@ class BookingRepository extends GetxController {
 
       final uniqueCancelHistoryId = 'cx_${targetDocId}_$timestampMs';
 
-      // 1. Record unique cancellation history entry in Driver's private subcollection
+      // 3. Record unique cancellation history entry in Driver's private subcollection
       await _db
           .collection('drivers')
           .doc(driverId)
@@ -944,26 +1080,6 @@ class BookingRepository extends GetxController {
         'cancelledAt': FieldValue.serverTimestamp(),
         'createdAtMs': timestampMs,
       }, SetOptions(merge: true));
-
-      // 2. Reset main booking in global pool to pending for other drivers
-      await _db.collection('bookings').doc(targetDocId).update({
-        'status': 'pending',
-        'driverId': FieldValue.delete(),
-        'driver_id': FieldValue.delete(),
-        'assignedDriverId': FieldValue.delete(),
-        'assignedTruckId': FieldValue.delete(),
-        'companyId': FieldValue.delete(),
-        'companyName': FieldValue.delete(),
-        'driver': FieldValue.delete(),
-        'driverName': FieldValue.delete(),
-        'driverPhone': FieldValue.delete(),
-        'driverImage': FieldValue.delete(),
-        'driverProfilePicture': FieldValue.delete(),
-        'vehiclePlate': FieldValue.delete(),
-        'vehicleModel': FieldValue.delete(),
-        'driverRating': FieldValue.delete(),
-        'chatSessionId': FieldValue.delete(),
-      });
 
       // Send Real Notification
       await _notifRepo.sendNotification(

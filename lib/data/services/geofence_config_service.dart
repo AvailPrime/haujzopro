@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
 import 'package:get/get.dart';
 import 'package:get_storage/get_storage.dart';
@@ -25,17 +26,34 @@ class GeofenceConfigService extends GetxService {
   final RxDouble dropoffRadiusMeters = defaultRadiusMeters.obs;
 
   StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _sub;
+  StreamSubscription<User?>? _authSub;
 
   @override
   void onInit() {
     super.onInit();
     _loadCachedConfig();
-    _listenToGeofenceConfig();
+    if (FirebaseAuth.instance.currentUser != null) {
+      _listenToGeofenceConfig();
+    }
+    _authSub = FirebaseAuth.instance.authStateChanges().listen((user) {
+      if (user != null) {
+        _listenToGeofenceConfig();
+      } else {
+        pauseListenerOnLogout();
+      }
+    });
+  }
+
+  void pauseListenerOnLogout() {
+    _sub?.cancel();
+    _sub = null;
   }
 
   @override
   void onClose() {
     _sub?.cancel();
+    _sub = null;
+    _authSub?.cancel();
     super.onClose();
   }
 
@@ -75,6 +93,8 @@ class GeofenceConfigService extends GetxService {
   }
 
   void _listenToGeofenceConfig() {
+    if (FirebaseAuth.instance.currentUser == null) return;
+    if (_sub != null) return;
     try {
       _sub = _db
           .collection('app_settings')

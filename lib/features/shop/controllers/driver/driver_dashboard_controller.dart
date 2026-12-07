@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:ui' as ui;
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_database/firebase_database.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -26,7 +27,10 @@ import '../../../../utils/formatters/formatter.dart';
 import '../../../../commons/widgets/loader/loaders.dart';
 import '../active_jobs_controller.dart';
 import '../driver_earnings_controller.dart';
+import '../fleet/fleet_controller.dart';
 import '../../models/booking_model.dart';
+import '../../models/fleet_truck_model.dart';
+import '../../screens/active_jobs/active_job_detail_screen.dart';
 import '../../screens/chat/trip_chat_screen.dart';
 import '../../screens/driver_dashboard/driver_navigation_menu.dart';
 import '../../screens/fleet/fleet_job_assignment_sheet.dart';
@@ -110,7 +114,18 @@ class DriverDashboardController extends GetxController {
   StreamSubscription<List<BookingModel>>? activeTasksSubscription;
   StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _driverDocSubscription;
   StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _driverFallbackDocSubscription;
+  StreamSubscription<DatabaseEvent>? _fleetLiveSubscription;
   StreamSubscription<User?>? _authSubscription;
+  String? _listeningFleetCompanyId;
+
+  // Live Fleet Trucks Telemetry (for Business Owner multi-truck map view)
+  final RxMap<String, Map<String, dynamic>> liveFleetTrucks = <String, Map<String, dynamic>>{}.obs;
+
+  bool get isBusinessAccount =>
+      GetStorage().read('is_company_driver') != true &&
+      (currentDriver.value?.isBusiness ?? false);
+
+  int get onlineFleetTruckCount => liveFleetTrucks.length;
 
   // Driver Profile & Verification Observable
   final Rx<DriverModel?> currentDriver = Rx<DriverModel?>(null);
@@ -141,6 +156,7 @@ class DriverDashboardController extends GetxController {
           fetchAvailableBookings();
         }
       } else if (GetStorage().read('is_company_driver') != true) {
+        _stopFleetLiveStream();
         stopFetchingBookings();
       }
     });
@@ -159,6 +175,7 @@ class DriverDashboardController extends GetxController {
     activeTasksSubscription?.cancel();
     _driverDocSubscription?.cancel();
     _driverFallbackDocSubscription?.cancel();
+    _stopFleetLiveStream();
     _authSubscription?.cancel();
     try {
       flutterTts.stop();
@@ -214,6 +231,7 @@ class DriverDashboardController extends GetxController {
     _driverDocSubscription = null;
     _driverFallbackDocSubscription?.cancel();
     _driverFallbackDocSubscription = null;
+    _stopFleetLiveStream();
     _latestUsersDriver = null;
     _latestDriversDriver = null;
     availableBookings.clear();
@@ -231,6 +249,322 @@ class DriverDashboardController extends GetxController {
     } catch (_) {}
   }
 
+  void _stopFleetLiveStream() {
+    _fleetLiveSubscription?.cancel();
+    _fleetLiveSubscription = null;
+    _listeningFleetCompanyId = null;
+    liveFleetTrucks.clear();
+  }
+
+  void _startFleetLiveStream(String companyId) {
+    final cleanCompanyId = companyId.trim();
+    if (cleanCompanyId.isEmpty) return;
+    if (_listeningFleetCompanyId == cleanCompanyId && _fleetLiveSubscription != null) return;
+
+    _stopFleetLiveStream();
+    _listeningFleetCompanyId = cleanCompanyId;
+
+    // Ensure the fleet owner's office phone/PC never remains as a stale single truck marker
+    try {
+      AuthenticationRepository.instance.clearBusinessOwnerOfficeTelemetry();
+    } catch (_) {}
+
+    try {
+      final ref = FirebaseDatabase.instance.ref('fleet_live/$cleanCompanyId');
+      _fleetLiveSubscription = ref.onValue.listen(
+        (event) {
+          final raw = event.snapshot.value;
+          final Map<String, Map<String, dynamic>> parsed = {};
+          final int nowMs = DateTime.now().millisecondsSinceEpoch;
+
+          if (raw is Map) {
+            raw.forEach((key, value) {
+              if (value is Map) {
+                final map = Map<String, dynamic>.from(value);
+                final double? lat = (map['lat'] as num?)?.toDouble();
+                final double? lng = (map['lng'] as num?)?.toDouble();
+                final bool onlineFlag = map['isOnline'] != false &&
+                    (map['status']?.toString().toLowerCase() ?? 'online') != 'offline';
+                final int updatedAtMs = (map['updatedAt'] as num?)?.toInt() ?? 0;
+                final String activeBookingId = (map['activeBookingId'] ?? '').toString().trim();
+                final bool hasActiveTask = activeBookingId.isNotEmpty &&
+                    activeTasks.any((t) => t.id == activeBookingId);
+                final bool isFresh = updatedAtMs == 0 || (nowMs - updatedAtMs) <= 30 * 60 * 1000;
+
+                if (lat != null && lng != null && lat != 0 && lng != 0 && onlineFlag && (isFresh || hasActiveTask)) {
+                  parsed[key.toString()] = map;
+                }
+              }
+            });
+          }
+
+          liveFleetTrucks.assignAll(parsed);
+          updateMarkersWithBookings();
+        },
+        onError: (e) {
+          if (kDebugMode) {
+            debugPrint('[FLEET LIVE STREAM ERROR] $e');
+          }
+        },
+      );
+    } catch (e) {
+      if (kDebugMode) {
+        debugPrint('[FLEET LIVE STREAM INIT ERROR] $e');
+      }
+    }
+  }
+
+  /// Fit the Business Owner map camera to show all live fleet trucks
+  Future<void> fitCameraToFleetTrucks() async {
+    if (mapController == null) return;
+    final points = <LatLng>[];
+    for (final data in liveFleetTrucks.values) {
+      final lat = (data['lat'] as num?)?.toDouble();
+      final lng = (data['lng'] as num?)?.toDouble();
+      if (lat != null && lng != null && lat != 0 && lng != 0) {
+        points.add(LatLng(lat, lng));
+      }
+    }
+
+    if (points.isEmpty) {
+      Get.snackbar(
+        'No Live Trucks Yet',
+        'Your fleet trucks will appear on the map as soon as your drivers go On Duty.',
+        snackPosition: SnackPosition.BOTTOM,
+        backgroundColor: const Color(0xFF0F172A),
+        colorText: Colors.white,
+        duration: const Duration(seconds: 3),
+      );
+      return;
+    }
+
+    try {
+      if (points.length == 1) {
+        await _safeAnimateCamera(CameraUpdate.newLatLngZoom(points.first, 15.0));
+        return;
+      }
+
+      double minLat = points.first.latitude;
+      double maxLat = points.first.latitude;
+      double minLng = points.first.longitude;
+      double maxLng = points.first.longitude;
+      for (final p in points) {
+        if (p.latitude < minLat) minLat = p.latitude;
+        if (p.latitude > maxLat) maxLat = p.latitude;
+        if (p.longitude < minLng) minLng = p.longitude;
+        if (p.longitude > maxLng) maxLng = p.longitude;
+      }
+      final bounds = LatLngBounds(
+        southwest: LatLng(minLat, minLng),
+        northeast: LatLng(maxLat, maxLng),
+      );
+      await _safeAnimateCamera(CameraUpdate.newLatLngBounds(bounds, 80));
+    } catch (_) {}
+  }
+
+  /// Show live truck details & quick actions when a Business Owner taps a fleet truck marker
+  void showFleetTruckDetailsSheet(String truckKey, Map<String, dynamic> liveData) {
+    DriverPreferencesService.instance.triggerHaptic(selection: true);
+
+    FleetTruckModel? fleetTruck;
+    if (Get.isRegistered<FleetController>()) {
+      fleetTruck = FleetController.instance.trucks.firstWhereOrNull((t) => t.id == truckKey);
+    }
+
+    final String activeBookingId = (liveData['activeBookingId'] ?? '').toString().trim();
+    final String driverId = (liveData['driverId'] ?? '').toString().trim();
+    final BookingModel? assignedTrip = activeTasks.firstWhereOrNull((b) =>
+        (activeBookingId.isNotEmpty && b.id == activeBookingId) ||
+        (b.assignedTruckId != null && b.assignedTruckId == truckKey) ||
+        (driverId.isNotEmpty && b.assignedDriverId == driverId));
+
+    final String plate = (liveData['licensePlate']?.toString().trim().isNotEmpty == true)
+        ? liveData['licensePlate'].toString().trim()
+        : (fleetTruck?.licensePlate ?? 'N/A');
+    final String truckName = (liveData['truckName']?.toString().trim().isNotEmpty == true)
+        ? liveData['truckName'].toString().trim()
+        : (fleetTruck?.truckName ?? 'Fleet Truck');
+    final String truckType = (liveData['truckType']?.toString().trim().isNotEmpty == true)
+        ? liveData['truckType'].toString().trim()
+        : (fleetTruck?.truckType ?? 'truck');
+    final String driverName = (liveData['driverName']?.toString().trim().isNotEmpty == true)
+        ? liveData['driverName'].toString().trim()
+        : (fleetTruck?.assignedDriverName ?? assignedTrip?.driverName ?? 'Company Driver');
+    final String driverPhone = fleetTruck?.assignedDriverPhone ?? assignedTrip?.driverPhone ?? '';
+    final double speedKmh = (liveData['speed'] as num?)?.toDouble() ?? 0.0;
+    final bool isOnTrip = assignedTrip != null ||
+        (liveData['status']?.toString().toLowerCase() == 'busy') ||
+        activeBookingId.isNotEmpty;
+
+    Get.bottomSheet(
+      Container(
+        padding: const EdgeInsets.fromLTRB(20, 14, 20, 24),
+        decoration: BoxDecoration(
+          color: Get.isDarkMode ? const Color(0xFF0F172A) : Colors.white,
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+        ),
+        child: SafeArea(
+          top: false,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Center(
+                child: Container(
+                  width: 40,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: Colors.grey.withValues(alpha: 0.35),
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 16),
+              Row(
+                children: [
+                  Container(
+                    width: 46,
+                    height: 46,
+                    decoration: BoxDecoration(
+                      color: (isOnTrip ? Colors.blue : const Color(0xFF10B981)).withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Icon(
+                      Iconsax.truck_fast,
+                      color: isOnTrip ? Colors.blue : const Color(0xFF10B981),
+                      size: 24,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          truckName,
+                          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          '$plate • ${truckType.toUpperCase()}',
+                          style: TextStyle(fontSize: 12, color: Colors.grey.shade500),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                    decoration: BoxDecoration(
+                      color: (isOnTrip ? Colors.blue : const Color(0xFF10B981)).withValues(alpha: 0.15),
+                      borderRadius: BorderRadius.circular(20),
+                    ),
+                    child: Text(
+                      isOnTrip ? 'ON TRIP' : 'AVAILABLE',
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.bold,
+                        color: isOnTrip ? Colors.blue : const Color(0xFF10B981),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 14),
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: Get.isDarkMode ? const Color(0xFF1E293B) : const Color(0xFFF8FAFC),
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(Iconsax.user, size: 18, color: AvailColors.primary),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            driverName,
+                            style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5),
+                          ),
+                          Text(
+                            speedKmh >= 2.0
+                                ? 'Moving • ${speedKmh.toStringAsFixed(0)} km/h'
+                                : 'Online • Stationary / Idle',
+                            style: TextStyle(fontSize: 11.5, color: Colors.grey.shade500),
+                          ),
+                        ],
+                      ),
+                    ),
+                    if (driverPhone.isNotEmpty)
+                      IconButton(
+                        icon: const Icon(Iconsax.call, color: Colors.green),
+                        tooltip: 'Call Driver',
+                        onPressed: () => makePhoneCall(driverPhone),
+                      ),
+                  ],
+                ),
+              ),
+              if (assignedTrip != null) ...[
+                const SizedBox(height: 12),
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: Colors.blue.withValues(alpha: 0.08),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: Colors.blue.withValues(alpha: 0.25)),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Active Cargo • #${assignedTrip.bookingId.isNotEmpty ? assignedTrip.bookingId : assignedTrip.id.substring(0, 8).toUpperCase()}',
+                        style: const TextStyle(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 12.5,
+                          color: Colors.blue,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        '${assignedTrip.pickupAddress} → ${assignedTrip.dropoffAddress}',
+                        style: const TextStyle(fontSize: 12),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 14),
+                SizedBox(
+                  width: double.infinity,
+                  child: ElevatedButton.icon(
+                    onPressed: () {
+                      Get.back();
+                      Get.to(() => ActiveJobDetailScreen(booking: assignedTrip));
+                    },
+                    icon: const Icon(Iconsax.routing, size: 18),
+                    label: const Text('Track Live Trip'),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AvailColors.primary,
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(vertical: 13),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+      isScrollControlled: true,
+    );
+  }
+
   void _applyMergedDriverSnapshot() {
     final usersDoc = _latestUsersDriver;
     final driversDoc = _latestDriversDriver;
@@ -244,6 +578,13 @@ class DriverDashboardController extends GetxController {
     currentDriver.value = effective;
     currentDriver.refresh();
 
+    final isBusinessOwner =
+        effective.isBusiness && GetStorage().read('is_company_driver') != true;
+    if (isBusinessOwner) {
+      stopLocationUpdates();
+      _startFleetLiveStream(effective.id);
+    }
+
     // If driver loses canWork permissions, immediately enforce offline state & clear jobs
     if (!effective.canWork) {
       if (isOnline.value) {
@@ -251,11 +592,19 @@ class DriverDashboardController extends GetxController {
         stopFetchingBookings();
         try {
           final authRepo = Get.find<AuthenticationRepository>();
-          authRepo.updateDriverStatus('offline');
+          authRepo.updateDriverStatus('offline', isBusinessOwner: effective.isBusiness);
         } catch (_) {}
       }
       availableBookings.clear();
       updateMarkersWithBookings();
+    } else if (isBusinessOwner) {
+      // Corporate Fleet Accounts are always-on dispatch consoles (no manual Online/Offline toggle required)
+      if (!isOnline.value) {
+        isOnline.value = true;
+      }
+      if (bookingsSubscription == null) {
+        fetchAvailableBookings();
+      }
     } else if (isOnline.value && bookingsSubscription == null) {
       fetchAvailableBookings();
     }
@@ -276,13 +625,14 @@ class DriverDashboardController extends GetxController {
             .collection('fleet_drivers')
             .doc(driverDocId)
             .snapshots()
-            .listen((snapshot) {
+            .listen((snapshot) async {
           if (snapshot.exists && snapshot.data() != null) {
             final data = snapshot.data()!;
             final currentBookingId = (data['currentBookingId'] ?? '').toString();
             final assignedTruckId = (data['assignedTruckId'] ?? '').toString();
             final assignedTruckPlate = (data['assignedTruckPlate'] ?? '').toString();
             final driverName = (data['fullName'] ?? data['name'] ?? '').toString();
+            final fleetStatus = (data['status'] ?? 'available').toString().toLowerCase().trim();
 
             final storage = GetStorage();
             if (currentBookingId.isNotEmpty) {
@@ -290,9 +640,48 @@ class DriverDashboardController extends GetxController {
             } else {
               storage.remove('company_driver_current_booking_id');
             }
-            if (assignedTruckId.isNotEmpty) storage.write('company_driver_truck_id', assignedTruckId);
+            if (assignedTruckId.isNotEmpty) {
+              final prevTruckId = (storage.read('company_driver_truck_id') ?? '').toString();
+              storage.write('company_driver_truck_id', assignedTruckId);
+              if (prevTruckId != assignedTruckId ||
+                  (storage.read('company_driver_truck_name') ?? '').toString().isEmpty) {
+                try {
+                  final tSnap = await FirebaseFirestore.instance
+                      .collection('drivers')
+                      .doc(companyId)
+                      .collection('trucks')
+                      .doc(assignedTruckId)
+                      .get();
+                  if (tSnap.exists && tSnap.data() != null) {
+                    final tData = tSnap.data()!;
+                    final tName = (tData['truckName'] ?? tData['truckModel'] ?? '').toString().trim();
+                    final tType = (tData['truckType'] ?? '').toString().trim();
+                    if (tName.isNotEmpty) storage.write('company_driver_truck_name', tName);
+                    if (tType.isNotEmpty) storage.write('company_driver_truck_type', tType);
+                  }
+                } catch (_) {}
+              }
+            }
             if (assignedTruckPlate.isNotEmpty) storage.write('company_driver_truck_plate', assignedTruckPlate);
             if (driverName.isNotEmpty) storage.write('company_driver_name', driverName);
+            storage.write('company_driver_duty_status', fleetStatus);
+
+            // Sync duty status reactively (available/on_trip => On Duty, off_duty => Off Duty)
+            final shouldBeOnline = fleetStatus != 'off_duty' &&
+                fleetStatus != 'suspended' &&
+                fleetStatus != 'blocked' &&
+                fleetStatus != 'disabled';
+            if (shouldBeOnline != isOnline.value) {
+              isOnline.value = shouldBeOnline;
+              if (shouldBeOnline) {
+                startLocationUpdates();
+              } else if (activeTasks.isEmpty && currentBookingId.isEmpty) {
+                stopLocationUpdates();
+                try {
+                  AuthenticationRepository.instance.clearCompanyDriverLiveTelemetry();
+                } catch (_) {}
+              }
+            }
 
             // Re-fetch active tasks so the dashboard map and sheet update immediately
             fetchActiveTasks();
@@ -815,7 +1204,7 @@ class DriverDashboardController extends GetxController {
         : Geolocator.bearingBetween(
             driverPos.latitude, driverPos.longitude, pickup.latitude, pickup.longitude);
 
-    mapController?.animateCamera(
+    _safeAnimateCamera(
       CameraUpdate.newCameraPosition(
         CameraPosition(
           target: driverPos,
@@ -855,7 +1244,7 @@ class DriverDashboardController extends GetxController {
       reframeSelectedRoute();
     } else {
       if (currentPosition.value != null && mapController != null) {
-        mapController?.animateCamera(
+        _safeAnimateCamera(
           CameraUpdate.newCameraPosition(
             CameraPosition(target: currentPosition.value!, zoom: 14.0, tilt: 0, bearing: 0),
           ),
@@ -914,10 +1303,42 @@ class DriverDashboardController extends GetxController {
   Future<void> checkInitialDriverStatus() async {
     try {
       final authRepo = Get.find<AuthenticationRepository>();
+      final isCompanyDriver = GetStorage().read('is_company_driver') == true;
       final driver = await authRepo.fetchDriverDetails();
       if (driver != null) {
         currentDriver.value = driver;
         currentDriver.refresh();
+
+        if (isCompanyDriver) {
+          final isDutyActive = driver.status == 'online' || driver.status == 'busy';
+          isOnline.value = isDutyActive;
+          if (isDutyActive) {
+            startLocationUpdates();
+          } else if (activeTasks.isEmpty) {
+            stopLocationUpdates();
+          }
+          fetchActiveTasks();
+          return;
+        }
+
+        if (driver.isBusiness) {
+          stopLocationUpdates();
+          _startFleetLiveStream(driver.id);
+          await authRepo.clearBusinessOwnerOfficeTelemetry();
+
+          if (driver.canWork) {
+            // Corporate Fleet Accounts are always-on dispatch consoles (load board + live fleet map active automatically)
+            isOnline.value = true;
+            fetchAvailableBookings();
+            fetchActiveTasks();
+          } else {
+            isOnline.value = false;
+            if (driver.status == 'online') {
+              await authRepo.updateDriverStatus('offline', isBusinessOwner: true);
+            }
+          }
+          return;
+        }
 
         if (driver.canWork && driver.status == 'online') {
           isOnline.value = true;
@@ -1542,8 +1963,68 @@ class DriverDashboardController extends GetxController {
   /// Toggle Online / Offline Status Reactively
   Future<void> toggleOnlineStatus() async {
     DriverPreferencesService.instance.triggerHaptic();
+    final isCompanyDriver = GetStorage().read('is_company_driver') == true;
 
-    // If attempting to go ONLINE, verify Didit identity & Admin operations approval first
+    // 1. Company Driver On-Duty / Off-Duty Toggle
+    if (isCompanyDriver) {
+      if (isOnline.value && activeTasks.isNotEmpty) {
+        Get.snackbar(
+          'Active Trip In Progress',
+          'You cannot go Off Duty while assigned to an active cargo delivery. Complete the delivery first.',
+          snackPosition: SnackPosition.BOTTOM,
+          backgroundColor: Colors.orange.shade800,
+          colorText: Colors.white,
+          duration: const Duration(seconds: 4),
+        );
+        return;
+      }
+
+      final nextOnline = !isOnline.value;
+      isOnline.value = nextOnline;
+
+      if (nextOnline) {
+        await checkLocationPermission();
+        startLocationUpdates();
+        availableBookings.clear();
+        fetchActiveTasks();
+        Get.snackbar(
+          'On Duty',
+          'You are now live on your company fleet map and ready for dispatched trips.',
+          snackPosition: SnackPosition.BOTTOM,
+          backgroundColor: const Color(0xFF10B981),
+          colorText: Colors.white,
+        );
+      } else {
+        stopLocationUpdates();
+        availableBookings.clear();
+        Get.snackbar(
+          'Off Duty',
+          'GPS sharing paused. Your fleet manager sees you as Off Duty.',
+          snackPosition: SnackPosition.BOTTOM,
+          backgroundColor: Colors.blueGrey.shade700,
+          colorText: Colors.white,
+        );
+      }
+
+      try {
+        final authRepo = Get.find<AuthenticationRepository>();
+        await authRepo.updateDriverStatus(nextOnline ? 'online' : 'offline');
+      } catch (_) {}
+      return;
+    }
+
+    // 2. Business Fleet Accounts are always-on dispatch consoles (no Online/Offline toggle)
+    if (isBusinessAccount) {
+      final driver = currentDriver.value;
+      if (driver != null && driver.canWork) {
+        isOnline.value = true;
+        if (bookingsSubscription == null) fetchAvailableBookings();
+        _startFleetLiveStream(driver.id);
+      }
+      return;
+    }
+
+    // 3. Solo Driver: Verify Didit & Admin approval before going ONLINE
     if (!isOnline.value) {
       try {
         final authRepo = Get.find<AuthenticationRepository>();
@@ -1594,21 +2075,32 @@ class DriverDashboardController extends GetxController {
       }
     }
 
+    final isBiz = currentDriver.value?.isBusiness ?? false;
     isOnline.value = !isOnline.value;
 
     if (isOnline.value) {
-      startLocationUpdates();
-      final isCompanyDriver = GetStorage().read('is_company_driver') == true;
-      if (!isCompanyDriver) {
-        fetchAvailableBookings();
+      if (isBiz) {
+        // Business Dispatch Desk: receive marketplace job requests & watch live fleet trucks (no office GPS broadcast)
+        stopLocationUpdates();
+        final bizId = currentDriver.value?.id ?? FirebaseAuth.instance.currentUser?.uid ?? '';
+        if (bizId.isNotEmpty) _startFleetLiveStream(bizId);
       } else {
-        availableBookings.clear();
+        startLocationUpdates();
       }
+      fetchAvailableBookings();
       fetchActiveTasks();
-      Get.snackbar('Online', isCompanyDriver ? 'Online: Ready for company dispatched trips.' : 'Ready to receive freight jobs nearby.',
-          snackPosition: SnackPosition.BOTTOM, backgroundColor: Colors.green, colorText: Colors.white);
+      Get.snackbar(
+        'Online',
+        isBiz ? 'Dispatch desk online: Receiving freight offers for your fleet.' : 'Ready to receive freight jobs nearby.',
+        snackPosition: SnackPosition.BOTTOM,
+        backgroundColor: Colors.green,
+        colorText: Colors.white,
+      );
     } else {
-      if (activeTasks.isEmpty) {
+      if (isBiz) {
+        stopLocationUpdates();
+        stopFetchingBookings();
+      } else if (activeTasks.isEmpty) {
         stopLocationUpdates();
         stopFetchingBookings();
       } else {
@@ -1616,13 +2108,20 @@ class DriverDashboardController extends GetxController {
         availableBookings.clear();
         updateMarkersWithBookings();
       }
-      Get.snackbar('Offline', 'Going offline for new offers. Active task navigation remains active.',
-          snackPosition: SnackPosition.BOTTOM, backgroundColor: Colors.grey, colorText: Colors.white);
+      Get.snackbar(
+        'Offline',
+        isBiz
+            ? 'Dispatch desk paused for new offers. Live fleet truck tracking remains active.'
+            : 'Going offline for new offers. Active task navigation remains active.',
+        snackPosition: SnackPosition.BOTTOM,
+        backgroundColor: Colors.grey,
+        colorText: Colors.white,
+      );
     }
 
     try {
       final authRepo = Get.find<AuthenticationRepository>();
-      await authRepo.updateDriverStatus(isOnline.value ? 'online' : 'offline');
+      await authRepo.updateDriverStatus(isOnline.value ? 'online' : 'offline', isBusinessOwner: isBiz);
     } catch (_) {}
   }
 
@@ -2632,14 +3131,15 @@ class DriverDashboardController extends GetxController {
   Future<void> updateMarkersWithBookings() async {
     final Map<String, Marker> newMarkers = {};
     final isCompanyDriver = GetStorage().read('is_company_driver') == true;
+    final isBusiness = !isCompanyDriver && (currentDriver.value?.isBusiness ?? false);
 
     // Company drivers must never hold open marketplace bookings
     if (isCompanyDriver && availableBookings.isNotEmpty) {
       availableBookings.clear();
     }
 
-    // Lock selectedBooking to active task if driver has an in-progress delivery
-    if (activeTasks.isNotEmpty) {
+    // Lock selectedBooking to active task for solo/company drivers (Business Owners manage multiple trucks)
+    if (activeTasks.isNotEmpty && !isBusiness) {
       if (selectedBooking.value == null || !activeTasks.any((t) => t.id == selectedBooking.value!.id)) {
         selectedBooking.value = activeTasks.first;
       }
@@ -2647,8 +3147,49 @@ class DriverDashboardController extends GetxController {
       selectedBooking.value = null;
     }
 
-    // 1. Driver Current Location Marker (Top-Down 3D Truck)
-    if (currentPosition.value != null) {
+    // 1. Live Fleet Truck Markers for Business Owner OR Single Driver Marker for Solo / Company Driver
+    if (isBusiness) {
+      for (final entry in liveFleetTrucks.entries) {
+        final truckKey = entry.key;
+        final data = entry.value;
+        final lat = (data['lat'] as num?)?.toDouble();
+        final lng = (data['lng'] as num?)?.toDouble();
+        if (lat == null || lng == null || lat == 0 || lng == 0) continue;
+
+        final heading = (data['heading'] as num?)?.toDouble() ??
+            (data['bearing'] as num?)?.toDouble() ??
+            0.0;
+        final plate = (data['licensePlate'] ?? '').toString().trim();
+        final truckName = (data['truckName'] ?? 'Fleet Truck').toString().trim();
+        final driverName = (data['driverName'] ?? 'Driver').toString().trim();
+        final activeBookingId = (data['activeBookingId'] ?? '').toString().trim();
+        final isOnTrip = activeBookingId.isNotEmpty ||
+            (data['status']?.toString().toLowerCase() == 'busy') ||
+            activeTasks.any((b) => b.assignedTruckId == truckKey);
+
+        final markerLabel = plate.isNotEmpty ? plate : truckName;
+        final truckIcon = await getCachedTopDownTruckMarker(
+          containerColor: const Color(0xFF0F172A),
+          cabColor: isOnTrip ? const Color(0xFF0088FF) : const Color(0xFF10B981),
+          label: markerLabel,
+        );
+
+        newMarkers['fleet_truck_$truckKey'] = Marker(
+          markerId: MarkerId('fleet_truck_$truckKey'),
+          position: LatLng(lat, lng),
+          rotation: heading,
+          flat: true,
+          anchor: const Offset(0.5, 0.5),
+          zIndexInt: 10,
+          infoWindow: InfoWindow(
+            title: '🚛 ${plate.isNotEmpty ? plate : truckName} (${isOnTrip ? "ON TRIP" : "AVAILABLE"})',
+            snippet: '$driverName • Tap for live details',
+          ),
+          icon: truckIcon,
+          onTap: () => showFleetTruckDetailsSheet(truckKey, data),
+        );
+      }
+    } else if (currentPosition.value != null) {
       if (customDriverMarkerIcon == null) {
         customDriverMarkerIcon = await _buildDriverLocationMarker();
       }
@@ -3608,7 +4149,7 @@ class DriverDashboardController extends GetxController {
       northeast: LatLng(maxLat, maxLng),
     );
 
-    mapController?.animateCamera(CameraUpdate.newLatLngBounds(bounds, 80));
+    _safeAnimateCamera(CameraUpdate.newLatLngBounds(bounds, 80));
   }
 
   /// Re-fit camera to current selected route
@@ -3651,22 +4192,20 @@ class DriverDashboardController extends GetxController {
     _autoRecenterTimer?.cancel();
     isCameraLockedToDriver.value = true;
     if (currentPosition.value != null && mapController != null) {
-      try {
-        if (isNavigating.value) {
-          mapController?.animateCamera(
-            CameraUpdate.newCameraPosition(
-              CameraPosition(
-                target: currentPosition.value!,
-                zoom: 18.2,
-                tilt: 60.0,
-                bearing: currentBearing.value,
-              ),
+      if (isNavigating.value) {
+        _safeAnimateCamera(
+          CameraUpdate.newCameraPosition(
+            CameraPosition(
+              target: currentPosition.value!,
+              zoom: 18.2,
+              tilt: 60.0,
+              bearing: currentBearing.value,
             ),
-          );
-        } else {
-          mapController?.animateCamera(CameraUpdate.newLatLngZoom(currentPosition.value!, 15.5));
-        }
-      } catch (_) {}
+          ),
+        );
+      } else {
+        _safeAnimateCamera(CameraUpdate.newLatLngZoom(currentPosition.value!, 15.5));
+      }
     }
   }
 
@@ -3679,6 +4218,11 @@ class DriverDashboardController extends GetxController {
 
   /// Start Real-Time Location Stream & Dynamic Route Redrawing
   void startLocationUpdates() {
+    // Corporate Fleet Owners view their live fleet trucks rather than broadcasting office GPS
+    if (isBusinessAccount) {
+      stopLocationUpdates();
+      return;
+    }
     final bool highAccuracy = DriverPreferencesService.instance.highAccuracyGps.value;
     late final LocationSettings locationSettings;
 
@@ -3741,11 +4285,19 @@ class DriverDashboardController extends GetxController {
       if (now.difference(_lastFirestoreUpdateTime).inMilliseconds > 4000 || distMoved > 8.0) {
         _lastFirestoreUpdateTime = now;
         final authRepo = Get.find<AuthenticationRepository>();
-        final activeBookingId = activeTasks.isNotEmpty ? activeTasks.first.id : null;
+        final activeBooking = activeTasks.isNotEmpty ? activeTasks.first : null;
+        final driver = currentDriver.value;
         authRepo.updateDriverLocation(
           GeoPoint(position.latitude, position.longitude),
           heading: currentBearing.value,
-          activeBookingId: activeBookingId,
+          speedKmh: currentSpeedKmh.value,
+          activeBookingId: activeBooking?.id,
+          assignedTruckId: activeBooking?.assignedTruckId,
+          licensePlate: activeBooking?.vehiclePlate ?? driver?.licensePlate,
+          truckType: activeBooking?.truckType.isNotEmpty == true ? activeBooking!.truckType : driver?.vehicleType,
+          truckName: driver?.vehicleModel,
+          driverName: driver?.fullName,
+          isBusinessOwner: isBusinessAccount,
         );
       }
 
@@ -3756,18 +4308,16 @@ class DriverDashboardController extends GetxController {
       if (isNavigating.value && isCameraLockedToDriver.value && mapController != null) {
         if (now.difference(_lastCameraAnimTime).inMilliseconds > 1500 && distMoved >= 4.0) {
           _lastCameraAnimTime = now;
-          try {
-            mapController?.animateCamera(
-              CameraUpdate.newCameraPosition(
-                CameraPosition(
-                  target: newPos,
-                  zoom: currentZoomLevel.value,
-                  tilt: 58.0,
-                  bearing: currentBearing.value,
-                ),
+          _safeAnimateCamera(
+            CameraUpdate.newCameraPosition(
+              CameraPosition(
+                target: newPos,
+                zoom: currentZoomLevel.value,
+                tilt: 58.0,
+                bearing: currentBearing.value,
               ),
-            );
-          } catch (_) {}
+            ),
+          );
         }
       }
 
@@ -3888,18 +4438,16 @@ class DriverDashboardController extends GetxController {
       double speedKmh = currentSpeedKmh.value;
       double dynamicZoom = speedKmh > 50 ? 16.8 : (speedKmh < 15 ? 18.2 : 17.5);
 
-      try {
-        mapController?.animateCamera(
-          CameraUpdate.newCameraPosition(
-            CameraPosition(
-              target: newPos,
-              zoom: dynamicZoom,
-              tilt: 60.0,
-              bearing: currentBearing.value,
-            ),
+      _safeAnimateCamera(
+        CameraUpdate.newCameraPosition(
+          CameraPosition(
+            target: newPos,
+            zoom: dynamicZoom,
+            tilt: 60.0,
+            bearing: currentBearing.value,
           ),
-        );
-      } catch (_) {}
+        ),
+      );
     }
 
     double distToPickup = Geolocator.distanceBetween(newPos.latitude, newPos.longitude, pickup.latitude, pickup.longitude);
@@ -4035,7 +4583,7 @@ class DriverDashboardController extends GetxController {
   }
 
   void updateDriverMarkerSmoothly(LatLng targetPos, double targetBearing) {
-    if (customDriverMarkerIcon == null) return;
+    if (isBusinessAccount || customDriverMarkerIcon == null) return;
 
     final startPos = currentPosition.value ?? targetPos;
     final startBearing = currentBearing.value;
@@ -4117,7 +4665,29 @@ class DriverDashboardController extends GetxController {
     } catch (_) {}
     updateMarkersWithBookings();
     if (currentPosition.value != null && mapController != null) {
-      mapController?.animateCamera(CameraUpdate.newLatLng(currentPosition.value!));
+      _safeAnimateCamera(CameraUpdate.newLatLng(currentPosition.value!));
+    }
+  }
+
+  /// Safely animates the dashboard map camera and auto-clears stale disposed controllers.
+  Future<void> _safeAnimateCamera(CameraUpdate update) async {
+    final ctrl = mapController;
+    if (ctrl == null) return;
+    try {
+      await ctrl.animateCamera(update);
+    } catch (e) {
+      final msg = e.toString().toLowerCase();
+      if (e is StateError || msg.contains('disposed') || msg.contains('bad state')) {
+        if (identical(mapController, ctrl)) {
+          mapController = null;
+        }
+      }
+    }
+  }
+
+  void onMapDisposed(GoogleMapController? controller) {
+    if (controller == null || identical(mapController, controller)) {
+      mapController = null;
     }
   }
 
@@ -4128,7 +4698,7 @@ class DriverDashboardController extends GetxController {
     }
     updateMarkersWithBookings();
     if (currentPosition.value != null) {
-      mapController?.animateCamera(CameraUpdate.newLatLng(currentPosition.value!));
+      _safeAnimateCamera(CameraUpdate.newLatLng(currentPosition.value!));
     }
   }
 }

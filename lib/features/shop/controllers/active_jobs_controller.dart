@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:ui' as ui;
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_database/firebase_database.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -80,6 +81,8 @@ class ActiveJobsController extends GetxController {
   StreamSubscription? _activeSubscription;
   StreamSubscription? _cancelledSubscription;
   StreamSubscription<Position>? _positionSubscription;
+  StreamSubscription<DatabaseEvent>? _remoteTruckRtdbSub;
+  StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _remoteBookingLocSub;
   StreamSubscription<User?>? _authSubscription;
   BookingModel? _currentTrackingBooking;
   GoogleMapController? detailMapController;
@@ -106,7 +109,11 @@ class ActiveJobsController extends GetxController {
 
     // Listen to Firebase Auth state changes for instant cold-start active task loading
     _authSubscription = FirebaseAuth.instance.authStateChanges().listen((user) {
-      fetchActiveJobs();
+      if (user == null) {
+        resetOnLogout();
+      } else {
+        fetchActiveJobs();
+      }
     });
 
     fetchActiveJobs();
@@ -245,16 +252,39 @@ class ActiveJobsController extends GetxController {
     fetchActiveJobs(forceRefresh: false);
   }
 
-  @override
-  void onClose() {
+  /// Cancels all Firestore/RTDB/GPS streams and clears user-scoped state cleanly before sign-out.
+  void resetOnLogout() {
     _activeSubscription?.cancel();
+    _activeSubscription = null;
     _cancelledSubscription?.cancel();
+    _cancelledSubscription = null;
     _positionSubscription?.cancel();
-    _authSubscription?.cancel();
+    _positionSubscription = null;
+    _remoteTruckRtdbSub?.cancel();
+    _remoteTruckRtdbSub = null;
+    _remoteBookingLocSub?.cancel();
+    _remoteBookingLocSub = null;
+    _activeJobAnimTimer?.cancel();
+    _activeJobAnimTimer = null;
     _subscribedScopeKey = null;
+    _currentTrackingBooking = null;
+    _driverBookingsRaw = [];
+    _cancelledHistoryRaw = [];
+    activeBookings.clear();
+    completedBookings.clear();
+    cancelledBookings.clear();
+    allBookings.clear();
+    isNavigating.value = false;
+    isLoading.value = false;
     try {
       flutterTts.stop();
     } catch (_) {}
+  }
+
+  @override
+  void onClose() {
+    resetOnLogout();
+    _authSubscription?.cancel();
     super.onClose();
   }
 
@@ -869,6 +899,18 @@ class ActiveJobsController extends GetxController {
     return BitmapDescriptor.defaultMarker;
   }
 
+  bool _isBusinessObserverForBooking(BookingModel booking) {
+    final isCompanyDriver = GetStorage().read('is_company_driver') == true;
+    if (isCompanyDriver) return false;
+    return Get.isRegistered<DriverDashboardController>() &&
+        DriverDashboardController.instance.isBusinessAccount;
+  }
+
+  /// Public check: true when the signed-in user is the Fleet Manager (Company Account)
+  /// viewing a dispatched company trip rather than the driver executing it in the cab.
+  bool isBusinessManagerForBooking(BookingModel booking) =>
+      _isBusinessObserverForBooking(booking);
+
   void initActiveJobMap(BookingModel booking) {
     // Clear any stale polylines/routes from a previously viewed trip
     detailPolylines.clear();
@@ -879,6 +921,38 @@ class ActiveJobsController extends GetxController {
     _isRerouting = false;
     _lastRerouteTime = null;
 
+    if (_isBusinessObserverForBooking(booking)) {
+      driverLocation.value = null;
+      // Seed immediately from live fleet telemetry if available
+      if (Get.isRegistered<DriverDashboardController>()) {
+        final liveMap = DriverDashboardController.instance.liveFleetTrucks;
+        final truckKey = (booking.assignedTruckId ?? '').trim();
+        final assignedDrvId = (booking.assignedDriverId ?? '').trim();
+        Map<String, dynamic>? liveEntry = truckKey.isNotEmpty ? liveMap[truckKey] : null;
+        if (liveEntry == null && assignedDrvId.isNotEmpty) {
+          for (final v in liveMap.values) {
+            if ((v['driverId'] ?? '').toString() == assignedDrvId) {
+              liveEntry = v;
+              break;
+            }
+          }
+        }
+        if (liveEntry != null) {
+          final lat = (liveEntry['lat'] as num?)?.toDouble();
+          final lng = (liveEntry['lng'] as num?)?.toDouble();
+          if (lat != null && lng != null && lat != 0 && lng != 0) {
+            driverLocation.value = LatLng(lat, lng);
+            driverBearing.value = (liveEntry['heading'] as num?)?.toDouble() ??
+                (liveEntry['bearing'] as num?)?.toDouble() ??
+                0.0;
+          }
+        }
+      }
+      _startRemoteFleetTruckTracking(booking);
+      loadActiveJobRoute(booking);
+      return;
+    }
+
     if (driverLocation.value == null && Get.isRegistered<DriverDashboardController>()) {
       final dashPos = Get.find<DriverDashboardController>().currentPosition.value;
       if (dashPos != null) {
@@ -888,6 +962,67 @@ class ActiveJobsController extends GetxController {
 
     _startDriverLocationUpdates(booking);
     loadActiveJobRoute(booking);
+  }
+
+  /// Passively tracks the assigned fleet truck for Business Owners (never overwrites truck GPS)
+  void _startRemoteFleetTruckTracking(BookingModel booking) {
+    _currentTrackingBooking = booking;
+    _positionSubscription?.cancel();
+    _positionSubscription = null;
+    _remoteTruckRtdbSub?.cancel();
+    _remoteBookingLocSub?.cancel();
+
+    final companyId = (booking.companyId ?? '').trim().isNotEmpty
+        ? booking.companyId!.trim()
+        : (FirebaseAuth.instance.currentUser?.uid ?? '').trim();
+    final truckId = (booking.assignedTruckId ?? '').trim();
+    final assignedDriverId = (booking.assignedDriverId ?? '').trim();
+
+    String? rtdbPath;
+    if (companyId.isNotEmpty && truckId.isNotEmpty) {
+      rtdbPath = 'fleet_live/$companyId/$truckId';
+    } else if (assignedDriverId.isNotEmpty) {
+      rtdbPath = 'drivers_live/fleet_$assignedDriverId';
+    }
+
+    if (rtdbPath != null) {
+      try {
+        _remoteTruckRtdbSub = FirebaseDatabase.instance.ref(rtdbPath).onValue.listen((event) {
+          final raw = event.snapshot.value;
+          if (raw is Map) {
+            final lat = (raw['lat'] as num?)?.toDouble();
+            final lng = (raw['lng'] as num?)?.toDouble();
+            if (lat != null && lng != null && lat != 0 && lng != 0) {
+              final newPos = LatLng(lat, lng);
+              final bearing = (raw['heading'] as num?)?.toDouble() ??
+                  (raw['bearing'] as num?)?.toDouble() ??
+                  driverBearing.value;
+              _updateDriverMarkerOnActiveMapSmoothly(newPos, bearing);
+            }
+          }
+        });
+      } catch (_) {}
+    }
+
+    // Fallback listener on booking.driverLocation written by the assigned company driver
+    if (booking.id.trim().isNotEmpty) {
+      _remoteBookingLocSub = FirebaseFirestore.instance
+          .collection('bookings')
+          .doc(booking.id)
+          .snapshots()
+          .listen((snap) {
+        final data = snap.data();
+        if (data == null) return;
+        final geo = data['driverLocation'];
+        if (geo is GeoPoint && (geo.latitude != 0 || geo.longitude != 0)) {
+          final newPos = LatLng(geo.latitude, geo.longitude);
+          final bearing = (data['driverHeading'] as num?)?.toDouble() ??
+              (data['driverBearing'] as num?)?.toDouble() ??
+              driverBearing.value;
+          _updateDriverMarkerOnActiveMapSmoothly(newPos, bearing);
+        }
+      });
+    }
   }
 
   /// Clean, standard static route loading for ended (completed or cancelled) trips without live driver location updates
@@ -1136,14 +1271,21 @@ class ActiveJobsController extends GetxController {
         driverBearing.value = _smoothBearing(driverBearing.value, rawBearing);
       }
 
-      // Broadcast real-time GPS location & compass heading to Firestore for customer tracking
+      // Broadcast real-time GPS location & compass heading to Firestore/RTDB for customer & fleet tracking
       try {
         if (Get.isRegistered<AuthenticationRepository>()) {
           final authRepo = Get.find<AuthenticationRepository>();
+          final speedKmh = (position.speed * 3.6).clamp(0.0, 180.0);
           authRepo.updateDriverLocation(
             GeoPoint(position.latitude, position.longitude),
             heading: driverBearing.value,
+            speedKmh: speedKmh,
             activeBookingId: booking.id,
+            assignedTruckId: booking.assignedTruckId,
+            licensePlate: booking.vehiclePlate,
+            truckType: booking.truckType,
+            driverName: booking.driverName,
+            isBusinessOwner: _isBusinessObserverForBooking(booking),
           );
         }
       } catch (_) {}
@@ -1268,6 +1410,10 @@ class ActiveJobsController extends GetxController {
     _currentTrackingBooking = null;
     _positionSubscription?.cancel();
     _positionSubscription = null;
+    _remoteTruckRtdbSub?.cancel();
+    _remoteTruckRtdbSub = null;
+    _remoteBookingLocSub?.cancel();
+    _remoteBookingLocSub = null;
   }
 
   void refreshLocationStreamAccuracy() {
@@ -2433,10 +2579,17 @@ class ActiveJobsController extends GetxController {
     );
 
     // Stream cancelled/released trips from driver's private subcollection
-    _cancelledSubscription = bookingRepo.getDriverCancelledBookingsStream().listen((cancelledList) {
-      _cancelledHistoryRaw = cancelledList;
-      _rebuildCategorizedBookings(persistCache: false);
-    });
+    _cancelledSubscription = bookingRepo.getDriverCancelledBookingsStream().listen(
+      (cancelledList) {
+        _cancelledHistoryRaw = cancelledList;
+        _rebuildCategorizedBookings(persistCache: false);
+      },
+      onError: (error) {
+        if (kDebugMode) {
+          debugPrint('Error listening for company driver cancelled jobs: $error');
+        }
+      },
+    );
   }
 
   void _subscribeToActiveJobs(String driverId, String scopeKey) {
@@ -2480,10 +2633,17 @@ class ActiveJobsController extends GetxController {
     );
 
     // Stream cancelled/released trips from driver's private subcollection
-    _cancelledSubscription = bookingRepo.getDriverCancelledBookingsStream().listen((cancelledList) {
-      _cancelledHistoryRaw = cancelledList;
-      _rebuildCategorizedBookings(persistCache: false);
-    });
+    _cancelledSubscription = bookingRepo.getDriverCancelledBookingsStream().listen(
+      (cancelledList) {
+        _cancelledHistoryRaw = cancelledList;
+        _rebuildCategorizedBookings(persistCache: false);
+      },
+      onError: (error) {
+        if (kDebugMode) {
+          debugPrint('Error listening for cancelled jobs: $error');
+        }
+      },
+    );
   }
 
   /// Calculate distance in meters to pickup location
@@ -2906,6 +3066,134 @@ class ActiveJobsController extends GetxController {
         );
       }
       return true;
+    }
+  }
+
+  /// Audited Fleet Manager status override (inside Active Job Details only).
+  /// Enforces strict sequential stage order and records `statusUpdatedBy = 'fleet_manager'`
+  /// plus the mandatory reason in Firestore for dispute/compliance auditability.
+  Future<bool> updateJobStageAsManagerOverride(
+    BookingModel booking,
+    String nextStatus, {
+    required String reason,
+  }) async {
+    final cleanReason = reason.trim();
+    if (cleanReason.length < 3) {
+      Get.snackbar(
+        'Reason Required',
+        'Please select or enter a short reason for overriding the driver status.',
+        snackPosition: SnackPosition.BOTTOM,
+        backgroundColor: Colors.orange.shade800,
+        colorText: Colors.white,
+      );
+      return false;
+    }
+
+    final previousStatus = booking.status;
+    final currentStatusNorm = getNormalizedStatus(previousStatus);
+    final targetStatusNorm = getNormalizedStatus(nextStatus);
+
+    final bool validSequential =
+        (currentStatusNorm == 'confirmed' && targetStatusNorm == 'onthewaytopickup') ||
+        (currentStatusNorm == 'onthewaytopickup' && targetStatusNorm == 'intransit') ||
+        (currentStatusNorm == 'intransit' && targetStatusNorm == 'delivered');
+
+    if (!validSequential) {
+      Get.snackbar(
+        'Invalid Stage Order',
+        'Trips must progress sequentially: Arrived at Pickup → In Transit → Delivered.',
+        snackPosition: SnackPosition.BOTTOM,
+        backgroundColor: Colors.red.shade900,
+        colorText: Colors.white,
+      );
+      return false;
+    }
+
+    // Optimistic local state update
+    booking.status = nextStatus;
+    final rawIndex = _driverBookingsRaw.indexWhere((b) => b.id == booking.id);
+    if (rawIndex != -1) {
+      _driverBookingsRaw[rawIndex].status = nextStatus;
+    }
+    _rebuildCategorizedBookings();
+
+    try {
+      final bookingRepo = Get.find<BookingRepository>();
+      final authUid =
+          AuthenticationRepository.instance.authUser?.uid ?? FirebaseAuth.instance.currentUser?.uid ?? '';
+      final truckPos = driverLocation.value;
+      final truckGeo = truckPos != null ? GeoPoint(truckPos.latitude, truckPos.longitude) : null;
+
+      if (nextStatus == 'delivered') {
+        await bookingRepo
+            .completeTripAndCalculateCommission(
+              booking,
+              authUid,
+              driverLocation: truckGeo,
+              statusUpdatedBy: 'fleet_manager',
+              statusOverrideReason: cleanReason,
+            )
+            .timeout(const Duration(seconds: 15));
+        if (Get.isRegistered<DriverEarningsController>()) {
+          Get.find<DriverEarningsController>().fetchEarningsData();
+        }
+        if (Get.isRegistered<DriverDashboardController>()) {
+          final dashCtrl = Get.find<DriverDashboardController>();
+          dashCtrl.activeTasks
+              .removeWhere((b) => b.id == booking.id || b.bookingId == booking.bookingId);
+          dashCtrl.activeTasks.refresh();
+        }
+      } else {
+        await bookingRepo
+            .updateBookingStatus(
+              booking.id,
+              nextStatus,
+              driverLocation: truckGeo,
+              statusUpdatedBy: 'fleet_manager',
+              statusOverrideReason: cleanReason,
+            )
+            .timeout(const Duration(seconds: 10));
+      }
+
+      Get.snackbar(
+        'Manager Status Override Applied',
+        nextStatus == 'delivered'
+            ? 'Trip marked Delivered & fleet resources released. Audit note logged.'
+            : 'Trip moved to ${nextStatus.toUpperCase()}. Audit note logged.',
+        snackPosition: SnackPosition.BOTTOM,
+        backgroundColor: const Color(0xFF10B981),
+        colorText: Colors.white,
+        duration: const Duration(seconds: 3),
+      );
+      return true;
+    } on FirebaseException catch (e) {
+      booking.status = previousStatus;
+      if (rawIndex != -1 && rawIndex < _driverBookingsRaw.length) {
+        _driverBookingsRaw[rawIndex].status = previousStatus;
+      }
+      _rebuildCategorizedBookings();
+      Get.snackbar(
+        'Override Failed',
+        'Could not update status (${e.code}). Please verify connection and try again.',
+        snackPosition: SnackPosition.BOTTOM,
+        backgroundColor: Colors.red.shade900,
+        colorText: Colors.white,
+      );
+      return false;
+    } catch (e) {
+      booking.status = previousStatus;
+      if (rawIndex != -1 && rawIndex < _driverBookingsRaw.length) {
+        _driverBookingsRaw[rawIndex].status = previousStatus;
+      }
+      _rebuildCategorizedBookings();
+      Get.snackbar(
+        'Override Failed',
+        e.toString(),
+        snackPosition: SnackPosition.BOTTOM,
+        backgroundColor: Colors.red.shade900,
+        colorText: Colors.white,
+      );
+      return false;
     }
   }
 

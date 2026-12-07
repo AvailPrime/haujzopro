@@ -791,7 +791,12 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
 
   Widget _buildTopHeaderCard(BuildContext context, DriverDashboardController controller) {
     return Obx(() {
-      final activeTask = controller.activeTasks.isNotEmpty ? controller.activeTasks.first : null;
+      final isBiz = controller.isBusinessAccount;
+      // Only drivers (solo or company drivers) show the single-trip status bar at the top of Home.
+      // Fleet Managers monitor multiple trucks & manage/override trip status inside Active Jobs -> Trip Details.
+      final activeTask = (!isBiz && controller.activeTasks.isNotEmpty)
+          ? controller.activeTasks.first
+          : null;
       if (activeTask != null) {
         final normStatus = controller.getNormalizedTaskStatus(activeTask);
         if (normStatus == 'delivered') {
@@ -981,6 +986,8 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
         children: [
           if (isCompanyDriver)
             _buildCompanyDriverHeaderCard(context)
+          else if (isBiz)
+            _buildBusinessDispatchHeaderCard(context, controller, isDark)
           else
             Container(
                 padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
@@ -1073,8 +1080,12 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
                             builder: (_) {
                               final driver = controller.currentDriver.value;
                               String subtitle;
+                              final isBiz = driver?.isBusiness ?? false;
+                              final liveCount = controller.liveFleetTrucks.length;
                               if (controller.isOnline.value) {
-                                subtitle = 'Receiving nearby freight dispatches';
+                                subtitle = isBiz
+                                    ? 'Dispatch online • $liveCount live truck${liveCount == 1 ? '' : 's'}'
+                                    : 'Receiving nearby freight dispatches';
                               } else if (driver != null && !driver.isVerified) {
                                 subtitle = 'Verification required';
                               } else if (driver != null && driver.isUnderAdminReview) {
@@ -1084,7 +1095,9 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
                               } else if (driver != null && driver.isLicenseExpired) {
                                 subtitle = 'License expired';
                               } else {
-                                subtitle = 'Toggle switch to receive trips';
+                                subtitle = isBiz
+                                    ? 'Dispatch offline • $liveCount live truck${liveCount == 1 ? '' : 's'}'
+                                    : 'Toggle switch to receive trips';
                               }
                               return Text(
                                 subtitle,
@@ -1200,12 +1213,44 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
                         const SizedBox(width: 10),
                         Expanded(
                           child: Text(
-                            'Fleet Hub: ${fleetCtrl.trucks.length} Trucks (${fleetCtrl.availableTrucks.length} Avail) • ${fleetCtrl.drivers.length} Drivers',
+                            'Fleet Hub: ${fleetCtrl.trucks.length} Trucks (${controller.liveFleetTrucks.length} Live • ${fleetCtrl.availableTrucks.length} Avail)',
                             style: const TextStyle(
                                 color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold),
                             overflow: TextOverflow.ellipsis,
                           ),
                         ),
+                        if (controller.liveFleetTrucks.isNotEmpty) ...[
+                          InkWell(
+                            onTap: () => controller.fitCameraToFleetTrucks(),
+                            borderRadius: BorderRadius.circular(6),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFF10B981).withValues(alpha: 0.2),
+                                borderRadius: BorderRadius.circular(6),
+                                border: Border.all(
+                                  color: const Color(0xFF10B981).withValues(alpha: 0.5),
+                                ),
+                              ),
+                              child: const Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(Iconsax.gps, color: Color(0xFF10B981), size: 11),
+                                  SizedBox(width: 3),
+                                  Text(
+                                    'Map',
+                                    style: TextStyle(
+                                      color: Color(0xFF10B981),
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                        ],
                         Container(
                           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                           decoration: BoxDecoration(
@@ -1322,7 +1367,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
             if (driver != null && !driver.canWork) {
               return _buildVerificationRequiredState(context, driver);
             }
-            if (!controller.isOnline.value) {
+            if (!isBusiness && !controller.isOnline.value) {
               return _buildOfflineState(context);
             }
             if (controller.availableBookings.isEmpty) {
@@ -2378,14 +2423,43 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
     );
   }
 
-  Widget _buildCompanyDriverHeaderCard(BuildContext context) {
-    final driverName = (GetStorage().read('company_driver_name') ?? 'Fleet Driver').toString();
-    final companyName = (GetStorage().read('company_name') ?? 'Fleet Company').toString();
-    final truckPlate = (GetStorage().read('company_driver_truck_plate') ?? '').toString();
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+  /// Clean, distraction-free Fleet Dispatch Console Header for Company Accounts (no Online/Offline toggle).
+  Widget _buildBusinessDispatchHeaderCard(
+    BuildContext context,
+    DriverDashboardController controller,
+    bool isDark,
+  ) {
+    final driver = controller.currentDriver.value;
+    final companyName = (driver?.companyName.trim().isNotEmpty ?? false)
+        ? driver!.companyName.trim()
+        : (driver?.fullName.trim().isNotEmpty == true ? driver!.fullName.trim() : 'Fleet Dispatch');
+    final canWork = driver?.canWork ?? false;
+    final liveCount = controller.liveFleetTrucks.length;
+    final activeTripsCount = controller.activeTasks.length;
+
+    String subtitle;
+    if (!canWork) {
+      if (driver != null && !driver.isVerified) {
+        subtitle = 'KYB Verification required';
+      } else if (driver != null && driver.isUnderAdminReview) {
+        subtitle = 'Awaiting Admin review';
+      } else if (driver != null && driver.isAdminRejected) {
+        subtitle = 'Application declined';
+      } else {
+        subtitle = 'Action required to dispatch';
+      }
+    } else {
+      final liveStr = '$liveCount live truck${liveCount == 1 ? '' : 's'}';
+      final tripStr = '$activeTripsCount on trip';
+      subtitle = '$liveStr • $tripStr';
+    }
+
+    final statusColor = canWork
+        ? (liveCount > 0 ? const Color(0xFF16A34A) : AvailColors.primary)
+        : Colors.orange;
 
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
       decoration: BoxDecoration(
         color: isDark ? const Color(0xFF0F172A).withValues(alpha: 0.95) : Colors.white,
         borderRadius: BorderRadius.circular(20),
@@ -2404,41 +2478,78 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
       child: Row(
         children: [
           Container(
-            width: 44,
-            height: 44,
+            width: 38,
+            height: 38,
             decoration: BoxDecoration(
-              color: AvailColors.primary.withValues(alpha: 0.15),
+              color: AvailColors.primary.withValues(alpha: 0.14),
               shape: BoxShape.circle,
               border: Border.all(
-                color: AvailColors.primary.withValues(alpha: 0.35),
-                width: 1.5,
+                color: AvailColors.primary.withValues(alpha: 0.4),
+                width: 1.4,
               ),
             ),
-            child: const Icon(Iconsax.truck_fast, color: AvailColors.primary, size: 22),
+            child: const Icon(Iconsax.buildings, color: AvailColors.primary, size: 19),
           ),
-          const SizedBox(width: 12),
+          const SizedBox(width: 10),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                Text(
-                  driverName,
-                  style: TextStyle(
-                    fontFamily: 'Poppins',
-                    fontWeight: FontWeight.w700,
-                    fontSize: 14.5,
-                    color: isDark ? Colors.white : const Color(0xFF0F172A),
-                  ),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
+                Row(
+                  children: [
+                    Flexible(
+                      child: Text(
+                        companyName,
+                        style: TextStyle(
+                          fontFamily: 'Poppins',
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w700,
+                          color: isDark ? Colors.white : const Color(0xFF0F172A),
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: statusColor.withValues(alpha: 0.14),
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Container(
+                            width: 5.5,
+                            height: 5.5,
+                            decoration: BoxDecoration(
+                              color: statusColor,
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            canWork ? 'DISPATCH' : 'REVIEW',
+                            style: TextStyle(
+                              fontSize: 9,
+                              fontWeight: FontWeight.w800,
+                              color: statusColor,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                 ),
+                const SizedBox(height: 2),
                 Text(
-                  truckPlate.isNotEmpty ? '$companyName • $truckPlate' : companyName,
+                  subtitle,
                   style: TextStyle(
                     fontFamily: 'Poppins',
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w400,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w500,
                     color: isDark ? Colors.grey.shade400 : const Color(0xFF64748B),
                   ),
                   maxLines: 1,
@@ -2447,16 +2558,200 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
               ],
             ),
           ),
-          const NotificationBellIcon(),
+          const SizedBox(width: 6),
+          Obx(() {
+            final loc = LocalizationController.instance;
+            return InkWell(
+              onTap: () => loc.showCurrencyPicker(context),
+              borderRadius: BorderRadius.circular(8),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 5),
+                decoration: BoxDecoration(
+                  color: AvailColors.primary.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: AvailColors.primary.withValues(alpha: 0.3)),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      loc.selectedCurrencySymbol.value,
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 11.5,
+                        fontFamily: 'Poppins',
+                        fontFamilyFallback: const ['Roboto', 'sans-serif'],
+                        color: isDark ? Colors.white : const Color(0xFF0F172A),
+                      ),
+                    ),
+                    const SizedBox(width: 2.5),
+                    Text(
+                      loc.selectedCurrency.value,
+                      style: TextStyle(
+                        fontWeight: FontWeight.w600,
+                        fontSize: 10,
+                        fontFamily: 'Poppins',
+                        fontFamilyFallback: const ['Roboto', 'sans-serif'],
+                        color: isDark ? Colors.white70 : const Color(0xFF334155),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          }),
           const SizedBox(width: 4),
-          IconButton(
-            icon: const Icon(Iconsax.logout, color: Colors.red, size: 20),
-            tooltip: 'Log Out',
-            onPressed: () => _showDriverLogoutDialog(context),
-          ),
+          const NotificationBellIcon(),
         ],
       ),
     );
+  }
+
+  Widget _buildCompanyDriverHeaderCard(BuildContext context) {
+    final controller = DriverDashboardController.instance;
+    final driverName = (GetStorage().read('company_driver_name') ?? 'Fleet Driver').toString();
+    final companyName = (GetStorage().read('company_name') ?? 'Fleet Company').toString();
+    final truckPlate = (GetStorage().read('company_driver_truck_plate') ?? '').toString();
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+
+    return Obx(() {
+      final isOnTrip = controller.activeTasks.isNotEmpty;
+      final isOnDuty = controller.isOnline.value || isOnTrip;
+      final Color statusColor = isOnTrip
+          ? const Color(0xFF0088FF)
+          : (isOnDuty ? const Color(0xFF16A34A) : const Color(0xFF94A3B8));
+      final String statusLabel = isOnTrip ? 'On Trip' : (isOnDuty ? 'On Duty' : 'Off Duty');
+
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        decoration: BoxDecoration(
+          color: isDark ? const Color(0xFF0F172A).withValues(alpha: 0.95) : Colors.white,
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(
+            color: isDark ? const Color(0xFF334155) : const Color(0xFFE2E8F0),
+            width: 1,
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: isDark ? 0.35 : 0.08),
+              blurRadius: 18,
+              offset: const Offset(0, 6),
+            ),
+          ],
+        ),
+        child: Row(
+          children: [
+            Container(
+              width: 40,
+              height: 40,
+              decoration: BoxDecoration(
+                color: statusColor.withValues(alpha: 0.14),
+                shape: BoxShape.circle,
+                border: Border.all(
+                  color: statusColor.withValues(alpha: 0.35),
+                  width: 1.5,
+                ),
+              ),
+              child: Icon(
+                isOnDuty ? Iconsax.truck_fast : Iconsax.truck,
+                color: statusColor,
+                size: 20,
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          driverName,
+                          style: TextStyle(
+                            fontFamily: 'Poppins',
+                            fontWeight: FontWeight.w700,
+                            fontSize: 13.5,
+                            color: isDark ? Colors.white : const Color(0xFF0F172A),
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: statusColor.withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Container(
+                              width: 6,
+                              height: 6,
+                              decoration: BoxDecoration(color: statusColor, shape: BoxShape.circle),
+                            ),
+                            const SizedBox(width: 4),
+                            Text(
+                              statusLabel,
+                              style: TextStyle(
+                                fontFamily: 'Poppins',
+                                fontSize: 9.5,
+                                fontWeight: FontWeight.w700,
+                                color: statusColor,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  Text(
+                    truckPlate.isNotEmpty ? '$companyName • $truckPlate' : companyName,
+                    style: TextStyle(
+                      fontFamily: 'Poppins',
+                      fontSize: 11,
+                      fontWeight: FontWeight.w400,
+                      color: isDark ? Colors.grey.shade400 : const Color(0xFF64748B),
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ],
+              ),
+            ),
+            Tooltip(
+              message: isOnTrip
+                  ? 'Locked while on an active trip'
+                  : (isOnDuty ? 'Tap to go Off Duty' : 'Tap to go On Duty'),
+              child: Transform.scale(
+                scale: 0.82,
+                child: Switch(
+                  value: isOnDuty,
+                  onChanged: (_) => controller.toggleOnlineStatus(),
+                  activeThumbColor: statusColor,
+                  activeTrackColor: statusColor.withValues(alpha: 0.25),
+                  inactiveThumbColor: const Color(0xFF94A3B8),
+                  inactiveTrackColor: isDark ? const Color(0xFF334155) : const Color(0xFFE2E8F0),
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+              ),
+            ),
+            const NotificationBellIcon(),
+            IconButton(
+              icon: const Icon(Iconsax.logout, color: Colors.red, size: 19),
+              tooltip: 'End Shift / Log Out',
+              constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+              padding: EdgeInsets.zero,
+              onPressed: () => _showDriverLogoutDialog(context),
+            ),
+          ],
+        ),
+      );
+    });
   }
 
   void _showDriverLogoutDialog(BuildContext context) {
@@ -2505,6 +2800,7 @@ class StableDashboardMap extends StatefulWidget {
 
 class _StableDashboardMapState extends State<StableDashboardMap> {
   late final CameraPosition _initialCameraPosition;
+  GoogleMapController? _localMapController;
 
   @override
   void initState() {
@@ -2515,6 +2811,8 @@ class _StableDashboardMapState extends State<StableDashboardMap> {
 
   @override
   void dispose() {
+    widget.controller.onMapDisposed(_localMapController);
+    _localMapController = null;
     super.dispose();
   }
 
@@ -2544,7 +2842,10 @@ class _StableDashboardMapState extends State<StableDashboardMap> {
         markers: currentMarkers,
         polylines: currentPolylines,
         trafficEnabled: trafficOn,
-        onMapCreated: widget.controller.onMapCreated,
+        onMapCreated: (controller) {
+          _localMapController = controller;
+          widget.controller.onMapCreated(controller);
+        },
         onCameraMove: (CameraPosition pos) {
           widget.controller.currentZoomLevel.value = pos.zoom;
         },

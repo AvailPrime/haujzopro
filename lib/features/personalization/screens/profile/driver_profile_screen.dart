@@ -14,6 +14,7 @@ import '../../../../utils/constants/colors.dart';
 import '../../../shop/controllers/fleet/fleet_controller.dart';
 import '../../../shop/screens/fleet/fleet_management_screen.dart';
 import '../../controllers/driver_profile_controller.dart';
+import '../../widgets/driver_availability_card.dart';
 import '../verification/didit_verification_screen.dart';
 
 class DriverProfileScreen extends StatelessWidget {
@@ -374,6 +375,11 @@ class DriverProfileScreen extends StatelessWidget {
                     ],
                   ),
                 ),
+
+                const SizedBox(height: 14),
+
+                // 2.0 LIVE DUTY / ONLINE AVAILABILITY TOGGLE
+                const DriverAvailabilityCard(),
 
                 const SizedBox(height: 14),
 

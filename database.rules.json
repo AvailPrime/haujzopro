@@ -9,6 +9,17 @@
         ".write": "auth != null && auth.uid == $uid",
         ".validate": "newData.hasChildren(['lat', 'lng', 'updatedAt']) && newData.child('lat').isNumber() && newData.child('lat').val() >= -90 && newData.child('lat').val() <= 90 && newData.child('lng').isNumber() && newData.child('lng').val() >= -180 && newData.child('lng').val() <= 180"
       }
+    },
+    "fleet_live": {
+      ".read": "auth != null",
+      "$companyId": {
+        ".read": "auth != null",
+        "$truckId": {
+          ".read": "auth != null",
+          ".write": "auth != null && (auth.uid == $companyId || (auth.token.role == 'company_driver' && auth.token.companyId == $companyId))",
+          ".validate": "newData.hasChildren(['lat', 'lng', 'updatedAt']) && newData.child('lat').isNumber() && newData.child('lat').val() >= -90 && newData.child('lat').val() <= 90 && newData.child('lng').isNumber() && newData.child('lng').val() >= -180 && newData.child('lng').val() <= 180 && (!newData.hasChild('driverId') || auth.uid == $companyId || newData.child('driverId').val() == auth.token.fleetDriverId)"
+        }
+      }
     }
   }
 }

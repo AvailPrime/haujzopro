@@ -25,14 +25,26 @@ class FleetController extends GetxController {
     _authSubscription = FirebaseAuth.instance.authStateChanges().listen((user) {
       if (user != null) {
         startFleetStreams();
+      } else {
+        resetOnLogout();
       }
     });
   }
 
+  /// Cancels fleet Firestore streams and clears cached fleet roster before sign-out.
+  void resetOnLogout() {
+    _trucksSubscription?.cancel();
+    _trucksSubscription = null;
+    _driversSubscription?.cancel();
+    _driversSubscription = null;
+    trucks.clear();
+    drivers.clear();
+    isLoading.value = false;
+  }
+
   @override
   void onClose() {
-    _trucksSubscription?.cancel();
-    _driversSubscription?.cancel();
+    resetOnLogout();
     _authSubscription?.cancel();
     super.onClose();
   }

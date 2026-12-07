@@ -17,6 +17,7 @@ class DriverNotificationsController extends GetxController {
   final RxInt unreadCount = 0.obs;
 
   StreamSubscription? _notificationsSubscription;
+  StreamSubscription<User?>? _authSubscription;
   final Set<String> _knownNotificationIds = {};
   final GetStorage _storage = GetStorage();
   bool _hasLoadedInitialSnapshot = false;
@@ -25,13 +26,41 @@ class DriverNotificationsController extends GetxController {
   @override
   void onInit() {
     super.onInit();
-    fetchNotifications();
+    if (FirebaseAuth.instance.currentUser != null) {
+      fetchNotifications();
+    } else {
+      isLoading.value = false;
+    }
+    _authSubscription = FirebaseAuth.instance.authStateChanges().listen((user) {
+      if (user == null) {
+        resetOnLogout();
+      } else {
+        fetchNotifications();
+      }
+    });
   }
 
   @override
   void onClose() {
     _notificationsSubscription?.cancel();
+    _notificationsSubscription = null;
+    _authSubscription?.cancel();
     super.onClose();
+  }
+
+  /// Cancels notification stream and clears user-scoped notifications before sign-out.
+  void resetOnLogout() {
+    _notificationsSubscription?.cancel();
+    _notificationsSubscription = null;
+    _knownNotificationIds.clear();
+    _hasLoadedInitialSnapshot = false;
+    _hasSeededWelcome = false;
+    notifications.clear();
+    unreadCount.value = 0;
+    isLoading.value = false;
+    try {
+      NotificationService.instance.updateUnreadBadge(0);
+    } catch (_) {}
   }
 
   void fetchNotifications() {

@@ -18,15 +18,27 @@ import 'fleet_management_screen.dart';
 
 class FleetJobAssignmentSheet extends StatefulWidget {
   final BookingModel booking;
+  final bool isReassignment;
 
-  const FleetJobAssignmentSheet({super.key, required this.booking});
+  const FleetJobAssignmentSheet({
+    super.key,
+    required this.booking,
+    this.isReassignment = false,
+  });
 
-  static Future<void> show(BuildContext context, BookingModel booking) {
+  static Future<void> show(
+    BuildContext context,
+    BookingModel booking, {
+    bool isReassignment = false,
+  }) {
     return showModalBottomSheet(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (ctx) => FleetJobAssignmentSheet(booking: booking),
+      builder: (ctx) => FleetJobAssignmentSheet(
+        booking: booking,
+        isReassignment: isReassignment,
+      ),
     );
   }
 
@@ -194,21 +206,38 @@ class _FleetJobAssignmentSheetState extends State<FleetJobAssignmentSheet> {
           ? selectedDriver!.profilePicture.trim()
           : (driver?.profilePicture ?? '').trim();
 
-      await bookingRepo.acceptBooking(
-        widget.booking,
-        companyId,
-        driverName,
-        driverPhone,
-        selectedTruck.licensePlate,
-        selectedTruck.truckModel.isNotEmpty ? selectedTruck.truckModel : selectedTruck.truckName,
-        companyId: companyId,
-        companyName: driver?.companyName.isNotEmpty == true ? driver!.companyName : 'Fleet Operator',
-        assignedTruckId: selectedTruck.id,
-        assignedDriverId: selectedDriver?.id,
-        truckType: selectedTruck.truckType,
-        rating: selectedDriver?.rating ?? 5.0,
-        driverImage: driverPhoto,
-      );
+      if (widget.isReassignment) {
+        await bookingRepo.reassignFleetBooking(
+          booking: widget.booking,
+          companyId: companyId,
+          newTruckId: selectedTruck.id,
+          newDriverName: driverName,
+          newDriverPhone: driverPhone,
+          newVehiclePlate: selectedTruck.licensePlate,
+          newVehicleModel:
+              selectedTruck.truckModel.isNotEmpty ? selectedTruck.truckModel : selectedTruck.truckName,
+          newTruckType: selectedTruck.truckType,
+          newAssignedDriverId: selectedDriver?.id,
+          newDriverRating: selectedDriver?.rating ?? 5.0,
+          newDriverImage: driverPhoto,
+        );
+      } else {
+        await bookingRepo.acceptBooking(
+          widget.booking,
+          companyId,
+          driverName,
+          driverPhone,
+          selectedTruck.licensePlate,
+          selectedTruck.truckModel.isNotEmpty ? selectedTruck.truckModel : selectedTruck.truckName,
+          companyId: companyId,
+          companyName: driver?.companyName.isNotEmpty == true ? driver!.companyName : 'Fleet Operator',
+          assignedTruckId: selectedTruck.id,
+          assignedDriverId: selectedDriver?.id,
+          truckType: selectedTruck.truckType,
+          rating: selectedDriver?.rating ?? 5.0,
+          driverImage: driverPhoto,
+        );
+      }
 
       // Trigger ActiveJobs reload
       if (Get.isRegistered<ActiveJobsController>()) {
@@ -218,8 +247,11 @@ class _FleetJobAssignmentSheetState extends State<FleetJobAssignmentSheet> {
       // Trigger Dashboard reload
       if (Get.isRegistered<DriverDashboardController>()) {
         final dash = DriverDashboardController.instance;
-        dash.selectedBooking.value = widget.booking;
-        dash.fetchAvailableBookings();
+        if (!widget.isReassignment) {
+          dash.selectedBooking.value = widget.booking;
+          dash.fetchAvailableBookings();
+        }
+        dash.fetchActiveTasks();
       }
 
       if (mounted) {
@@ -227,8 +259,10 @@ class _FleetJobAssignmentSheetState extends State<FleetJobAssignmentSheet> {
       }
 
       AvailLoaders.successSnackBar(
-        title: 'Shipment Dispatched! 🚚',
-        message: 'Assigned to ${selectedTruck.licensePlate} ($driverName). Task added to your Fleet Tasks.',
+        title: widget.isReassignment ? 'Shipment Reassigned! 🚚' : 'Shipment Dispatched! 🚚',
+        message: widget.isReassignment
+            ? 'Reassigned to ${selectedTruck.licensePlate} ($driverName). Previous truck & driver released.'
+            : 'Assigned to ${selectedTruck.licensePlate} ($driverName). Task added to your Fleet Tasks.',
       );
     } catch (e) {
       if (mounted) {
@@ -280,17 +314,19 @@ class _FleetJobAssignmentSheetState extends State<FleetJobAssignmentSheet> {
                   child: const Icon(Iconsax.truck_fast, color: AvailColors.primary, size: 22),
                 ),
                 const SizedBox(width: 12),
-                const Expanded(
+                Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        'Dispatch to Fleet',
-                        style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                        widget.isReassignment ? 'Reassign Truck & Driver' : 'Dispatch to Fleet',
+                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
                       ),
                       Text(
-                        'Select truck and assigned driver for this shipment',
-                        style: TextStyle(fontSize: 12, color: Colors.grey),
+                        widget.isReassignment
+                            ? 'Swap to another on-duty truck & driver; previous crew will be released'
+                            : 'Select truck and assigned driver for this shipment',
+                        style: const TextStyle(fontSize: 12, color: Colors.grey),
                       ),
                     ],
                   ),
@@ -401,9 +437,9 @@ class _FleetJobAssignmentSheetState extends State<FleetJobAssignmentSheet> {
                     ),
                     child: isSubmitting
                         ? const SizedBox(height: 20, width: 20, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.black))
-                        : const Text(
-                            'Dispatch Shipment 🚚',
-                            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: Colors.black),
+                        : Text(
+                            widget.isReassignment ? 'Confirm Reassignment 🚚' : 'Dispatch Shipment 🚚',
+                            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: Colors.black),
                           ),
                   ),
                 ),
