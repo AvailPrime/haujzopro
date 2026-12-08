@@ -223,6 +223,8 @@ class AuthenticationRepository extends GetxController {
     deviceStorage.remove('company_driver_truck_name');
     deviceStorage.remove('company_driver_truck_type');
     deviceStorage.remove('company_driver_duty_status');
+    deviceStorage.remove('cached_account_uid');
+    deviceStorage.remove('cached_account_type');
     deviceStorage.remove('company_driver_license');
     deviceStorage.remove('company_driver_current_booking_id');
     deviceStorage.remove('company_phone');
@@ -1031,14 +1033,17 @@ class AuthenticationRepository extends GetxController {
   }) async {
     try {
       final isCompanyDriver = deviceStorage.read('is_company_driver') == true;
-      // Corporate fleet owners manage multiple trucks from a dispatch desk and must NEVER
-      // publish their own office phone/browser GPS as a truck or overwrite a booking's truck GPS.
-      if (isBusinessOwner && !isCompanyDriver) {
-        return;
-      }
-
       final uid = authUser?.uid;
       if (uid == null || uid.isEmpty) return;
+
+      final cachedIsBusiness = deviceStorage.read('cached_account_uid') == uid &&
+          (deviceStorage.read('cached_account_type') ?? '').toString().toLowerCase() == 'business';
+
+      // Corporate fleet owners manage multiple trucks from a dispatch desk and must NEVER
+      // publish their own office phone/browser GPS as a truck or overwrite a booking's truck GPS.
+      if ((isBusinessOwner || cachedIsBusiness) && !isCompanyDriver) {
+        return;
+      }
 
       double effectiveHeading = heading;
       final double newLat = location.latitude;

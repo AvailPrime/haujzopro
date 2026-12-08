@@ -263,7 +263,7 @@ class _SplashScreenState extends State<SplashScreen> with SingleTickerProviderSt
                     ),
                     const SizedBox(height: 4),
                     const Text(
-                      'Driver & Fleet Partner Edition v1.0.8',
+                      'Driver & Fleet Partner Edition v1.0.10',
                       style: TextStyle(
                         fontFamily: 'Poppins',
                         fontSize: 11,

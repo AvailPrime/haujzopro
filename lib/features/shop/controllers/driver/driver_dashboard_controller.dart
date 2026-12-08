@@ -117,13 +117,22 @@ class DriverDashboardController extends GetxController {
   StreamSubscription<DatabaseEvent>? _fleetLiveSubscription;
   StreamSubscription<User?>? _authSubscription;
   String? _listeningFleetCompanyId;
+  String? _clearedBusinessTelemetryUid;
 
   // Live Fleet Trucks Telemetry (for Business Owner multi-truck map view)
   final RxMap<String, Map<String, dynamic>> liveFleetTrucks = <String, Map<String, dynamic>>{}.obs;
 
-  bool get isBusinessAccount =>
-      GetStorage().read('is_company_driver') != true &&
-      (currentDriver.value?.isBusiness ?? false);
+  bool get isBusinessAccount {
+    final storage = GetStorage();
+    if (storage.read('is_company_driver') == true) return false;
+    final driver = currentDriver.value;
+    if (driver != null) return driver.isBusiness;
+    final uid = FirebaseAuth.instance.currentUser?.uid ?? '';
+    if (uid.isNotEmpty && storage.read('cached_account_uid') == uid) {
+      return (storage.read('cached_account_type') ?? '').toString().toLowerCase() == 'business';
+    }
+    return false;
+  }
 
   int get onlineFleetTruckCount => liveFleetTrucks.length;
 
@@ -244,6 +253,7 @@ class DriverDashboardController extends GetxController {
     realRouteResults.clear();
     isNavigating.value = false;
     currentDriver.value = null;
+    _clearedBusinessTelemetryUid = null;
     try {
       flutterTts.stop();
     } catch (_) {}
@@ -578,11 +588,23 @@ class DriverDashboardController extends GetxController {
     currentDriver.value = effective;
     currentDriver.refresh();
 
-    final isBusinessOwner =
-        effective.isBusiness && GetStorage().read('is_company_driver') != true;
+    final storage = GetStorage();
+    final isCompanyDriver = storage.read('is_company_driver') == true;
+    if (!isCompanyDriver && effective.id.isNotEmpty) {
+      storage.write('cached_account_uid', effective.id);
+      storage.write('cached_account_type', effective.isBusiness ? 'business' : 'individual');
+    }
+
+    final isBusinessOwner = effective.isBusiness && !isCompanyDriver;
     if (isBusinessOwner) {
       stopLocationUpdates();
       _startFleetLiveStream(effective.id);
+      if (_clearedBusinessTelemetryUid != effective.id) {
+        _clearedBusinessTelemetryUid = effective.id;
+        try {
+          Get.find<AuthenticationRepository>().clearBusinessOwnerOfficeTelemetry();
+        } catch (_) {}
+      }
     }
 
     // If driver loses canWork permissions, immediately enforce offline state & clear jobs
@@ -4282,11 +4304,15 @@ class DriverDashboardController extends GetxController {
 
       // Throttle Firestore location updates (once every 4 seconds or >8m moved)
       final now = DateTime.now();
-      if (now.difference(_lastFirestoreUpdateTime).inMilliseconds > 4000 || distMoved > 8.0) {
+      final isCompanyDriver = GetStorage().read('is_company_driver') == true;
+      final driver = currentDriver.value;
+      // Never broadcast GPS until profile is loaded for non-company accounts (prevents cold-start Business Owner GPS leak)
+      final canBroadcastTelemetry = isCompanyDriver || (driver != null && !driver.isBusiness);
+      if (canBroadcastTelemetry &&
+          (now.difference(_lastFirestoreUpdateTime).inMilliseconds > 4000 || distMoved > 8.0)) {
         _lastFirestoreUpdateTime = now;
         final authRepo = Get.find<AuthenticationRepository>();
         final activeBooking = activeTasks.isNotEmpty ? activeTasks.first : null;
-        final driver = currentDriver.value;
         authRepo.updateDriverLocation(
           GeoPoint(position.latitude, position.longitude),
           heading: currentBearing.value,

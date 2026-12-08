@@ -87,7 +87,7 @@ class AboutUsScreen extends StatelessWidget {
                     borderRadius: BorderRadius.circular(20),
                   ),
                   child: const Text(
-                    'Version 1.0.8+12 • Build 2026.12',
+                    'Version 1.0.10+16 • Build 2026.12',
                     style: TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold),
                   ),
                 ),

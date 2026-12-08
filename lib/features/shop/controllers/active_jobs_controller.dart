@@ -900,10 +900,28 @@ class ActiveJobsController extends GetxController {
   }
 
   bool _isBusinessObserverForBooking(BookingModel booking) {
-    final isCompanyDriver = GetStorage().read('is_company_driver') == true;
+    final storage = GetStorage();
+    final isCompanyDriver = storage.read('is_company_driver') == true;
     if (isCompanyDriver) return false;
-    return Get.isRegistered<DriverDashboardController>() &&
-        DriverDashboardController.instance.isBusinessAccount;
+    if (Get.isRegistered<DriverDashboardController>() &&
+        DriverDashboardController.instance.isBusinessAccount) {
+      return true;
+    }
+    final uid = FirebaseAuth.instance.currentUser?.uid ?? '';
+    if (uid.isNotEmpty &&
+        storage.read('cached_account_uid') == uid &&
+        (storage.read('cached_account_type') ?? '').toString().toLowerCase() == 'business') {
+      return true;
+    }
+    final companyId = (booking.companyId ?? '').trim();
+    final assignedDriverId = (booking.assignedDriverId ?? '').trim();
+    if (uid.isNotEmpty &&
+        companyId == uid &&
+        assignedDriverId.isNotEmpty &&
+        assignedDriverId != uid) {
+      return true;
+    }
+    return false;
   }
 
   /// Public check: true when the signed-in user is the Fleet Manager (Company Account)
