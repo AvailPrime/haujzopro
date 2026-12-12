@@ -56,19 +56,23 @@ class _DiditVerificationScreenState extends State<DiditVerificationScreen> {
     super.dispose();
   }
 
+  void _populateControllersFromDriver(dynamic driver) {
+    if (driver == null) return;
+    if (driver.idDocumentType.isNotEmpty) _idDocType = driver.idDocumentType;
+    _idDocNameController.text = driver.idDocumentName.isNotEmpty ? driver.idDocumentName : driver.fullName;
+    _idDocNumberController.text = driver.idDocumentNumber;
+    _idDocExpiryController.text = driver.idDocumentExpiry;
+
+    _licenseNameController.text = driver.licenseName.isNotEmpty ? driver.licenseName : driver.fullName;
+    _licenseNumberController.text = driver.licenseNumber;
+    if (driver.licenseClass.isNotEmpty) _licenseClass = driver.licenseClass;
+    _licenseExpiryController.text = driver.licenseExpiry;
+  }
+
   void _syncControllersWithDriver(dynamic driver) {
     if (_initializedWithDriver) return;
-    if (driver != null) {
-      if (driver.idDocumentType.isNotEmpty) _idDocType = driver.idDocumentType;
-      _idDocNameController.text = driver.idDocumentName.isNotEmpty ? driver.idDocumentName : driver.fullName;
-      _idDocNumberController.text = driver.idDocumentNumber;
-      _idDocExpiryController.text = driver.idDocumentExpiry;
-
-      _licenseNameController.text = driver.licenseName.isNotEmpty ? driver.licenseName : driver.fullName;
-      _licenseNumberController.text = driver.licenseNumber;
-      if (driver.licenseClass.isNotEmpty) _licenseClass = driver.licenseClass;
-      _licenseExpiryController.text = driver.licenseExpiry;
-
+    if (driver != null && (driver.id as String).isNotEmpty) {
+      _populateControllersFromDriver(driver);
       _initializedWithDriver = true;
     }
   }
@@ -514,7 +518,12 @@ class _DiditVerificationScreenState extends State<DiditVerificationScreen> {
             ),
             if (hasDocs && !isApproved)
               TextButton.icon(
-                onPressed: () => setState(() => _isEditingKycDocs = !_isEditingKycDocs),
+                onPressed: () => setState(() {
+                  _isEditingKycDocs = !_isEditingKycDocs;
+                  if (_isEditingKycDocs) {
+                    _populateControllersFromDriver(driver);
+                  }
+                }),
                 icon: Icon(_isEditingKycDocs ? Icons.close : Iconsax.edit_2, size: 14),
                 label: Text(_isEditingKycDocs ? 'Cancel Edit' : 'Edit Details', style: const TextStyle(fontSize: 12)),
               ),

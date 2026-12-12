@@ -10,6 +10,7 @@ import '../../../../commons/widgets/loader/loaders.dart';
 import '../../../../data/repositories/bookings/booking_repository.dart';
 import '../../../../data/repositories/support/support_config_repository.dart';
 import '../../../../data/services/geofence_config_service.dart';
+import '../../../../data/services/maps/google_maps_config_service.dart';
 import '../../../../routes/routes.dart';
 import '../../../../utils/constants/colors.dart';
 import '../../../../utils/constants/map_styles.dart';
@@ -1197,18 +1198,20 @@ class _ActiveJobDetailScreenState extends State<ActiveJobDetailScreen> {
             height: 220,
             child: Stack(
               children: [
-                Obx(
-                  () => GoogleMap(
-                    initialCameraPosition: CameraPosition(target: pickupLocation, zoom: 12),
-                    style: isDark ? AvailMapStyles.darkMapStyle : null,
-                    markers: Set<Marker>.from(controller.detailMarkers),
-                    polylines: Set<Polyline>.from(controller.detailPolylines),
-                    myLocationEnabled: false,
-                    zoomControlsEnabled: false,
-                    onMapCreated: (mapCtrl) {
-                      controller.detailMapController = mapCtrl;
-                      controller.loadEndedTripStaticRoute(booking);
-                    },
+                GoogleMapsGate(
+                  builder: (_) => Obx(
+                    () => GoogleMap(
+                      initialCameraPosition: CameraPosition(target: pickupLocation, zoom: 12),
+                      style: isDark ? AvailMapStyles.darkMapStyle : null,
+                      markers: Set<Marker>.from(controller.detailMarkers),
+                      polylines: Set<Polyline>.from(controller.detailPolylines),
+                      myLocationEnabled: false,
+                      zoomControlsEnabled: false,
+                      onMapCreated: (mapCtrl) {
+                        controller.detailMapController = mapCtrl;
+                        controller.loadEndedTripStaticRoute(booking);
+                      },
+                    ),
                   ),
                 ),
                 Positioned(
@@ -3432,33 +3435,35 @@ class _StableActiveJobMapState extends State<StableActiveJobMap> {
       final currentPolylines = widget.controller.detailPolylines.toSet();
       final trafficOn = widget.controller.isTrafficEnabled.value;
 
-      return GoogleMap(
-        initialCameraPosition: _initialCameraPosition,
-        style: isDark ? AvailMapStyles.darkMapStyle : null,
-        markers: currentMarkers,
-        polylines: currentPolylines,
-        trafficEnabled: trafficOn,
-        onMapCreated: (mapCtrl) {
-          widget.controller.detailMapController = mapCtrl;
-        },
-        onCameraMove: (CameraPosition pos) {
-          widget.controller.currentZoomLevel.value = pos.zoom;
-        },
-        onCameraMoveStarted: () {
-          widget.controller.isCameraLockedToDriver.value = false;
-        },
-        myLocationEnabled: false,
-        myLocationButtonEnabled: false,
-        zoomControlsEnabled: false,
-        zoomGesturesEnabled: true,
-        scrollGesturesEnabled: true,
-        tiltGesturesEnabled: true,
-        rotateGesturesEnabled: true,
-        compassEnabled: true,
-        webGestureHandling: WebGestureHandling.greedy,
-        gestureRecognizers: <Factory<OneSequenceGestureRecognizer>>{
-          Factory<OneSequenceGestureRecognizer>(() => EagerGestureRecognizer()),
-        },
+      return GoogleMapsGate(
+        builder: (_) => GoogleMap(
+          initialCameraPosition: _initialCameraPosition,
+          style: isDark ? AvailMapStyles.darkMapStyle : null,
+          markers: currentMarkers,
+          polylines: currentPolylines,
+          trafficEnabled: trafficOn,
+          onMapCreated: (mapCtrl) {
+            widget.controller.detailMapController = mapCtrl;
+          },
+          onCameraMove: (CameraPosition pos) {
+            widget.controller.currentZoomLevel.value = pos.zoom;
+          },
+          onCameraMoveStarted: () {
+            widget.controller.isCameraLockedToDriver.value = false;
+          },
+          myLocationEnabled: false,
+          myLocationButtonEnabled: false,
+          zoomControlsEnabled: false,
+          zoomGesturesEnabled: true,
+          scrollGesturesEnabled: true,
+          tiltGesturesEnabled: true,
+          rotateGesturesEnabled: true,
+          compassEnabled: true,
+          webGestureHandling: WebGestureHandling.greedy,
+          gestureRecognizers: <Factory<OneSequenceGestureRecognizer>>{
+            Factory<OneSequenceGestureRecognizer>(() => EagerGestureRecognizer()),
+          },
+        ),
       );
     });
   }

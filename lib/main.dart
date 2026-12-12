@@ -10,6 +10,7 @@ import 'package:get_storage/get_storage.dart';
 
 import 'bindings/general_bindings.dart';
 import 'commons/widgets/update/web_update_banner.dart';
+import 'data/services/maps/google_maps_config_service.dart';
 import 'firebase_options.dart';
 import 'routes/app_routes.dart';
 import 'routes/routes.dart';
@@ -93,6 +94,10 @@ Future<void> main() async {
       return true;
     };
   }
+
+  // Load Google Maps API key from Firestore (`app_settings/google_map_api`)
+  // and initialize native iOS / Web Maps SDK before any GoogleMap mounts.
+  await GoogleMapsConfigService.initialize();
 
   runApp(const DriverApp());
 }

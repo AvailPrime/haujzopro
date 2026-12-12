@@ -24,6 +24,7 @@ import '../../../authentication/models/driver_model.dart';
 import '../../../personalization/screens/verification/didit_verification_screen.dart';
 import '../../../../data/repositories/authentication/authentication_repository.dart';
 import '../../../../data/services/geofence_config_service.dart';
+import '../../../../data/services/maps/google_maps_config_service.dart';
 
 class DriverDashboardScreen extends StatefulWidget {
   const DriverDashboardScreen({super.key});
@@ -2836,35 +2837,37 @@ class _StableDashboardMapState extends State<StableDashboardMap> {
 
       final trafficOn = widget.controller.isTrafficEnabled.value;
 
-      return GoogleMap(
-        initialCameraPosition: _initialCameraPosition,
-        style: isDark ? AvailMapStyles.darkMapStyle : null,
-        markers: currentMarkers,
-        polylines: currentPolylines,
-        trafficEnabled: trafficOn,
-        onMapCreated: (controller) {
-          _localMapController = controller;
-          widget.controller.onMapCreated(controller);
-        },
-        onCameraMove: (CameraPosition pos) {
-          widget.controller.currentZoomLevel.value = pos.zoom;
-        },
-        onCameraMoveStarted: () {
-          widget.controller.onUserMovedCamera();
-        },
-        onTap: (_) => widget.controller.clearSelection(),
-        myLocationEnabled: false,
-        myLocationButtonEnabled: false,
-        zoomControlsEnabled: false,
-        zoomGesturesEnabled: true,
-        scrollGesturesEnabled: true,
-        tiltGesturesEnabled: true,
-        rotateGesturesEnabled: true,
-        compassEnabled: true,
-        webGestureHandling: WebGestureHandling.greedy,
-        gestureRecognizers: <Factory<OneSequenceGestureRecognizer>>{
-          Factory<OneSequenceGestureRecognizer>(() => EagerGestureRecognizer()),
-        },
+      return GoogleMapsGate(
+        builder: (_) => GoogleMap(
+          initialCameraPosition: _initialCameraPosition,
+          style: isDark ? AvailMapStyles.darkMapStyle : null,
+          markers: currentMarkers,
+          polylines: currentPolylines,
+          trafficEnabled: trafficOn,
+          onMapCreated: (controller) {
+            _localMapController = controller;
+            widget.controller.onMapCreated(controller);
+          },
+          onCameraMove: (CameraPosition pos) {
+            widget.controller.currentZoomLevel.value = pos.zoom;
+          },
+          onCameraMoveStarted: () {
+            widget.controller.onUserMovedCamera();
+          },
+          onTap: (_) => widget.controller.clearSelection(),
+          myLocationEnabled: false,
+          myLocationButtonEnabled: false,
+          zoomControlsEnabled: false,
+          zoomGesturesEnabled: true,
+          scrollGesturesEnabled: true,
+          tiltGesturesEnabled: true,
+          rotateGesturesEnabled: true,
+          compassEnabled: true,
+          webGestureHandling: WebGestureHandling.greedy,
+          gestureRecognizers: <Factory<OneSequenceGestureRecognizer>>{
+            Factory<OneSequenceGestureRecognizer>(() => EagerGestureRecognizer()),
+          },
+        ),
       );
     });
   }

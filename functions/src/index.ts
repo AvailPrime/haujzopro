@@ -120,20 +120,25 @@ async function getDiditApiConfig(): Promise<{
       const snap = await db.doc(path).get();
       if (!snap.exists) continue;
       const data = snap.data() || {};
-      if (!apiKey && data.diditApiKey && String(data.diditApiKey).trim() && data.diditApiKey !== "YOUR_DIDIT_API_KEY") {
-        apiKey = String(data.diditApiKey).trim();
+      const rawApiKey = data.diditApiKey || data.apiKey || data.api_key || "";
+      if (!apiKey && rawApiKey && String(rawApiKey).trim() && String(rawApiKey).trim() !== "YOUR_DIDIT_API_KEY") {
+        apiKey = String(rawApiKey).trim();
       }
-      if (data.diditKycUrl && String(data.diditKycUrl).trim()) {
-        kycUrl = String(data.diditKycUrl).trim();
+      const rawKycUrl = data.diditKycUrl || data.kycUrl || data.kyc_url || "";
+      if (rawKycUrl && String(rawKycUrl).trim()) {
+        kycUrl = String(rawKycUrl).trim();
       }
-      if (data.diditKybUrl && String(data.diditKybUrl).trim()) {
-        kybUrl = String(data.diditKybUrl).trim();
+      const rawKybUrl = data.diditKybUrl || data.kybUrl || data.kyb_url || "";
+      if (rawKybUrl && String(rawKybUrl).trim()) {
+        kybUrl = String(rawKybUrl).trim();
       }
-      if (data.diditKycWorkflowId && String(data.diditKycWorkflowId).trim()) {
-        kycWorkflowId = String(data.diditKycWorkflowId).trim();
+      const rawKycWorkflowId = data.diditKycWorkflowId || data.kycWorkflowId || data.kyc_workflow_id || "";
+      if (rawKycWorkflowId && String(rawKycWorkflowId).trim()) {
+        kycWorkflowId = String(rawKycWorkflowId).trim();
       }
-      if (data.diditKybWorkflowId && String(data.diditKybWorkflowId).trim()) {
-        kybWorkflowId = String(data.diditKybWorkflowId).trim();
+      const rawKybWorkflowId = data.diditKybWorkflowId || data.kybWorkflowId || data.kyb_workflow_id || "";
+      if (rawKybWorkflowId && String(rawKybWorkflowId).trim()) {
+        kybWorkflowId = String(rawKybWorkflowId).trim();
       }
     } catch (_) {}
   }
@@ -1645,13 +1650,19 @@ export const createDiditSession = onCall(async (request) => {
     const { db, FieldValue } = getAdmin();
     const { isKyb: requestedKyb } = request.data || {};
 
-    const driverSnap = await db.collection("drivers").doc(authUid).get();
-    const userSnap = await db.collection("Users").doc(authUid).get();
-    const profileData = (driverSnap.exists ? driverSnap.data() : userSnap.data()) || {};
+    const [driverSnap, userSnap] = await Promise.all([
+      db.collection("drivers").doc(authUid).get(),
+      db.collection("Users").doc(authUid).get(),
+    ]);
+    const userData = userSnap.exists ? (userSnap.data() || {}) : {};
+    const driverData = driverSnap.exists ? (driverSnap.data() || {}) : {};
+    const profileData = driverSnap.exists ? { ...userData, ...driverData } : userData;
 
+    const roleLower = String(profileData.role || "").toLowerCase();
     const isBusinessProfile =
       String(profileData.accountType || "").toLowerCase() === "business" ||
-      String(profileData.role || "").toLowerCase() === "business_driver";
+      roleLower === "business_driver" ||
+      roleLower === "business_shipper";
     const runKyb = typeof requestedKyb === "boolean" ? requestedKyb : isBusinessProfile;
 
     const cfg = await getDiditApiConfig();
@@ -1684,13 +1695,24 @@ export const createDiditSession = onCall(async (request) => {
           if (sessionData.url) selectedUrl = String(sessionData.url);
           else if (sessionData.session_url) selectedUrl = String(sessionData.session_url);
         } else {
-          logger.warn("Didit server session create non-2xx, falling back to hosted portal URL:", response.status);
+          logger.warn("Didit server session create non-2xx, falling back to hosted portal URL", {
+            status: response.status,
+            isKyb: runKyb,
+            workflowId: targetWorkflowId,
+            detail: sessionData?.detail || sessionData?.error || sessionData?.message || sessionData,
+          });
         }
       } catch (apiErr) {
         logger.warn("Didit server session create error, falling back to hosted portal URL:", apiErr);
       }
+    } else {
+      logger.warn(
+        "createDiditSession: No Didit API key configured (checked DIDIT_API_KEY env and Firestore didit_settings); falling back to static hosted portal URL",
+        { isKyb: runKyb, basePortalUrl }
+      );
     }
 
+    const sessionRefId = actualSessionId || vendorSessionUid;
     const updateData: Record<string, any> = {
       diditStatus: "In Progress",
       verificationStatus: "pending",
@@ -1699,13 +1721,16 @@ export const createDiditSession = onCall(async (request) => {
       updatedAt: FieldValue.serverTimestamp(),
     };
 
-    if (actualSessionId) {
-      updateData.diditSessionId = actualSessionId;
-      if (runKyb) updateData.diditBusinessSessionId = actualSessionId;
-    } else if (runKyb) {
-      updateData.diditBusinessSessionId = vendorSessionUid;
+    if (runKyb) {
+      updateData.diditBusinessSessionId = sessionRefId;
+      updateData.kybStatus = "In Progress";
+      updateData.kybSessionId = sessionRefId;
+      updateData.kybVerified = false;
     } else {
-      updateData.diditSessionId = vendorSessionUid;
+      updateData.diditSessionId = sessionRefId;
+      updateData.kycStatus = "In Progress";
+      updateData.kycSessionId = sessionRefId;
+      updateData.kycVerified = false;
     }
 
     if (driverSnap.exists) {
@@ -1717,7 +1742,8 @@ export const createDiditSession = onCall(async (request) => {
 
     return {
       url: selectedUrl,
-      sessionId: actualSessionId || vendorSessionUid,
+      sessionId: sessionRefId,
+      actualSessionId: actualSessionId || null,
       vendorData: vendorSessionUid,
       isKyb: runKyb,
     };
@@ -1733,36 +1759,97 @@ export const syncDiditVerification = onCall(async (request) => {
   try {
     const authUid = requireAuth(request);
     const { db, FieldValue } = getAdmin();
+    const {
+      isKyb: requestedKyb,
+      expectedVendorSession: rawExpectedVendor,
+      expectedSessionId: rawExpectedSessionId,
+    } = request.data || {};
+    const expectedVendorSession =
+      typeof rawExpectedVendor === "string" ? rawExpectedVendor.trim() : "";
+    const expectedSessionId =
+      typeof rawExpectedSessionId === "string" ? rawExpectedSessionId.trim() : "";
 
     const driverRef = db.collection("drivers").doc(authUid);
     const userRef = db.collection("Users").doc(authUid);
     const [driverSnap, userSnap] = await Promise.all([driverRef.get(), userRef.get()]);
-    const currentData = (driverSnap.exists ? driverSnap.data() : userSnap.data()) || {};
+    const userData = userSnap.exists ? (userSnap.data() || {}) : {};
+    const driverData = driverSnap.exists ? (driverSnap.data() || {}) : {};
+    const currentData = driverSnap.exists ? { ...userData, ...driverData } : userData;
 
-    const isBusiness =
+    const roleLower = String(currentData.role || "").toLowerCase();
+    const isBusinessProfile =
       String(currentData.accountType || "").toLowerCase() === "business" ||
-      String(currentData.role || "").toLowerCase() === "business_driver";
+      roleLower === "business_driver" ||
+      roleLower === "business_shipper";
+    const isBusiness = typeof requestedKyb === "boolean" ? requestedKyb : isBusinessProfile;
 
-    let foundApproved =
-      currentData.diditVerified === true ||
-      String(currentData.diditStatus || "").toLowerCase() === "approved" ||
-      String(currentData.verificationStatus || "").toLowerCase() === "approved";
+    const hasTrackField = isBusiness
+      ? (typeof currentData.kybVerified === "boolean" || Boolean(currentData.kybStatus))
+      : (typeof currentData.kycVerified === "boolean" || Boolean(currentData.kycStatus));
+
+    let foundApproved = false;
+    if (!expectedVendorSession && !expectedSessionId) {
+      if (hasTrackField) {
+        foundApproved = isBusiness
+          ? (currentData.kybVerified === true || String(currentData.kybStatus || "").toLowerCase() === "approved")
+          : (currentData.kycVerified === true || String(currentData.kycStatus || "").toLowerCase() === "approved");
+      } else {
+        foundApproved =
+          currentData.diditVerified === true ||
+          String(currentData.diditStatus || "").toLowerCase() === "approved" ||
+          String(currentData.verificationStatus || "").toLowerCase() === "approved";
+      }
+    }
 
     let approvedSessionId = String(
-      currentData.diditSessionId || currentData.diditBusinessSessionId || ""
+      expectedSessionId ||
+        (isBusiness
+          ? (currentData.kybSessionId || currentData.diditBusinessSessionId || "")
+          : (currentData.kycSessionId || currentData.diditSessionId || ""))
     );
+    let foundDeclined = false;
+    let declinedSessionId = "";
+    let declineReason = "";
     let decisionDetails: any = null;
 
     const cfg = await getDiditApiConfig();
+    const targetWorkflow = isBusiness ? cfg.kybWorkflowId : cfg.kycWorkflowId;
 
-    const matchesUidVendor = (rawVendor: string): boolean => {
+    const matchesTrackVendor = (rawVendor: string, sessionWorkflow = ""): boolean => {
       const v = rawVendor.trim();
-      return (
-        v === authUid ||
-        v.startsWith(`${authUid}_`) ||
-        v.startsWith(`kyc_${authUid}`) ||
-        v.startsWith(`kyb_${authUid}`)
-      );
+      if (!v) return false;
+      if (expectedVendorSession && v === expectedVendorSession) return true;
+
+      if (isBusiness) {
+        if (v.startsWith(`kyb_${authUid}`)) return true;
+        if (
+          targetWorkflow &&
+          sessionWorkflow === targetWorkflow &&
+          (v === authUid || v.startsWith(`${authUid}_`)) &&
+          !v.startsWith("kyc_")
+        ) {
+          return true;
+        }
+        return false;
+      } else {
+        if (v.startsWith(`kyc_${authUid}`)) return true;
+        if (
+          targetWorkflow &&
+          sessionWorkflow === targetWorkflow &&
+          (v === authUid || v.startsWith(`${authUid}_`)) &&
+          !v.startsWith("kyb_")
+        ) {
+          return true;
+        }
+        if (
+          (v === authUid || v.startsWith(`${authUid}_`)) &&
+          !v.startsWith("kyb_") &&
+          (!sessionWorkflow || sessionWorkflow !== cfg.kybWorkflowId)
+        ) {
+          return true;
+        }
+        return false;
+      }
     };
 
     // 1. Query Didit server-side if not yet approved
@@ -1780,10 +1867,17 @@ export const syncDiditVerification = onCall(async (request) => {
           if (resp.ok) {
             const dec: any = await resp.json().catch(() => null);
             const decVendor = String(dec?.vendor_data || "");
-            if (dec && (!decVendor || matchesUidVendor(decVendor))) {
-              if (String(dec.status || "").toLowerCase() === "approved") {
+            const decWorkflow = String(dec?.workflow_id || dec?.workflowId || "");
+            if (dec && (!decVendor || matchesTrackVendor(decVendor, decWorkflow))) {
+              const statusLower = String(dec.status || "").toLowerCase();
+              if (statusLower === "approved") {
                 foundApproved = true;
                 decisionDetails = dec;
+              } else if (statusLower === "declined" || statusLower === "rejected" || statusLower === "failed") {
+                foundDeclined = true;
+                declinedSessionId = candidateSessionId;
+                decisionDetails = dec;
+                declineReason = extractDecisionWarnings(dec);
               }
             }
           }
@@ -1792,10 +1886,10 @@ export const syncDiditVerification = onCall(async (request) => {
         }
       }
 
-      if (!foundApproved) {
+      if (!foundApproved && !foundDeclined) {
         const kinds = isBusiness ? ["business", "user"] : ["user", "business"];
         for (const kind of kinds) {
-          if (foundApproved) break;
+          if (foundApproved || foundDeclined) break;
           try {
             const uri = `https://verification.didit.me/v3/sessions/?page_size=50&session_kind=${kind}&vendor_data=${encodeURIComponent(authUid)}`;
             const resp = await fetch(uri, {
@@ -1807,10 +1901,17 @@ export const syncDiditVerification = onCall(async (request) => {
             const results = Array.isArray(json.results) ? json.results : [];
             for (const s of results) {
               const sVendor = String(s.vendor_data || "");
+              const sWorkflow = String(s.workflow_id || s.workflowId || "");
               const sStatus = String(s.status || s.kyb_status || "").toLowerCase();
-              if (matchesUidVendor(sVendor) && sStatus === "approved") {
+              if (!matchesTrackVendor(sVendor, sWorkflow)) continue;
+
+              if (sStatus === "approved") {
                 foundApproved = true;
                 approvedSessionId = String(s.session_id || approvedSessionId);
+                break;
+              } else if (sStatus === "declined" || sStatus === "rejected" || sStatus === "failed") {
+                foundDeclined = true;
+                declinedSessionId = String(s.session_id || "");
                 break;
               }
             }
@@ -1819,19 +1920,58 @@ export const syncDiditVerification = onCall(async (request) => {
       }
     }
 
-    // 2. Fallback: server-side check of DiditWebhookEvents strictly for authUid
-    if (!foundApproved) {
+    // 2. Fallback: server-side check of DiditWebhookEvents & DiditWebhookLogs strictly for authUid & track
+    if (!foundApproved && !foundDeclined) {
       try {
         const eventsSnap = await db
           .collection("DiditWebhookEvents")
-          .where("status", "==", "Approved")
-          .limit(30)
+          .orderBy("processedAt", "desc")
+          .limit(50)
           .get();
         for (const doc of eventsSnap.docs) {
           const evData = doc.data() || {};
-          if (matchesUidVendor(String(evData.vendorData || ""))) {
+          const evVendor = String(evData.vendorData || evData.vendor_data || "");
+          if (!matchesTrackVendor(evVendor)) continue;
+          const evStatus = String(evData.status || "").toLowerCase();
+          if (evStatus === "approved") {
             foundApproved = true;
             if (evData.sessionId) approvedSessionId = String(evData.sessionId);
+            break;
+          } else if (evStatus === "declined" || evStatus === "rejected" || evStatus === "failed") {
+            foundDeclined = true;
+            if (evData.sessionId) declinedSessionId = String(evData.sessionId);
+            break;
+          }
+        }
+      } catch (_) {}
+    }
+
+    if (!foundApproved && !foundDeclined) {
+      try {
+        const logsSnap = await db
+          .collection("DiditWebhookLogs")
+          .orderBy("receivedAt", "desc")
+          .limit(50)
+          .get();
+        for (const doc of logsSnap.docs) {
+          const logData = doc.data() || {};
+          const payload = (logData.payload && typeof logData.payload === "object") ? logData.payload : {};
+          const logVendor = String(
+            logData.vendorData || logData.vendor_data || payload.vendor_data || payload.vendorData || ""
+          );
+          if (!matchesTrackVendor(logVendor)) continue;
+          const logStatus = String(logData.status || payload.status || "").toLowerCase();
+          if (logStatus === "approved") {
+            foundApproved = true;
+            if (logData.sessionId) approvedSessionId = String(logData.sessionId);
+            break;
+          } else if (logStatus === "declined" || logStatus === "rejected" || logStatus === "failed") {
+            foundDeclined = true;
+            if (logData.sessionId) declinedSessionId = String(logData.sessionId);
+            if (payload.decision && typeof payload.decision === "object") {
+              decisionDetails = payload.decision;
+              declineReason = extractDecisionWarnings(payload.decision, payload);
+            }
             break;
           }
         }
@@ -1840,7 +1980,7 @@ export const syncDiditVerification = onCall(async (request) => {
 
     let flaggedDuplicate = Boolean(currentData.fraudFlag);
 
-    // 3. Authoritatively persist approval via Admin SDK + run duplicate identity fraud check
+    // 3. Authoritatively persist approval or decline via Admin SDK + run duplicate identity fraud check
     if (foundApproved) {
       if (!decisionDetails && cfg.apiKey && approvedSessionId && approvedSessionId.includes("-")) {
         try {
@@ -1864,12 +2004,30 @@ export const syncDiditVerification = onCall(async (request) => {
         verificationStatus: "approved",
         verification_status: "approved",
         verifiedAt: currentData.verifiedAt || new Date().toISOString(),
+        rejectionReason: "",
         updatedAt: FieldValue.serverTimestamp(),
       };
 
-      if (approvedSessionId) {
-        updateApproved.diditSessionId = approvedSessionId;
-        if (isBusiness) updateApproved.diditBusinessSessionId = approvedSessionId;
+      if (isBusiness) {
+        updateApproved.kybStatus = "Approved";
+        updateApproved.kybVerified = true;
+        if (approvedSessionId) {
+          updateApproved.diditBusinessSessionId = approvedSessionId;
+          updateApproved.kybSessionId = approvedSessionId;
+        }
+        if (currentData.kybAdminApprovalStatus !== "approved") {
+          updateApproved.kybAdminApprovalStatus = "pending";
+        }
+      } else {
+        updateApproved.kycStatus = "Approved";
+        updateApproved.kycVerified = true;
+        if (approvedSessionId) {
+          updateApproved.diditSessionId = approvedSessionId;
+          updateApproved.kycSessionId = approvedSessionId;
+        }
+        if (currentData.kycAdminApprovalStatus !== "approved") {
+          updateApproved.kycAdminApprovalStatus = "pending";
+        }
       }
 
       if (currentData.adminApprovalStatus !== "approved") {
@@ -1895,22 +2053,137 @@ export const syncDiditVerification = onCall(async (request) => {
 
       if (driverSnap.exists) await driverRef.set(updateApproved, { merge: true });
       if (userSnap.exists) await userRef.set(updateApproved, { merge: true });
+    } else if (foundDeclined) {
+      if (!decisionDetails && cfg.apiKey && declinedSessionId && declinedSessionId.includes("-")) {
+        try {
+          const resp = await fetch(
+            `https://verification.didit.me/v3/session/${encodeURIComponent(declinedSessionId)}/decision/`,
+            {
+              method: "GET",
+              headers: { "x-api-key": cfg.apiKey, "Content-Type": "application/json" },
+            }
+          );
+          if (resp.ok) {
+            decisionDetails = await resp.json().catch(() => null);
+          }
+        } catch (_) {}
+      }
+
+      const finalReason =
+        declineReason ||
+        extractDecisionWarnings(decisionDetails) ||
+        "Verification declined by Didit automated checks.";
+
+      const updateDeclined: Record<string, any> = {
+        diditStatus: "Declined",
+        diditVerified: false,
+        verificationStatus: "declined",
+        verification_status: "declined",
+        rejectionReason: finalReason,
+        updatedAt: FieldValue.serverTimestamp(),
+      };
+
+      if (isBusiness) {
+        updateDeclined.kybStatus = "Declined";
+        updateDeclined.kybVerified = false;
+        updateDeclined.kybAdminRejectionReason = finalReason;
+        if (declinedSessionId) {
+          updateDeclined.diditBusinessSessionId = declinedSessionId;
+          updateDeclined.kybSessionId = declinedSessionId;
+        }
+      } else {
+        updateDeclined.kycStatus = "Declined";
+        updateDeclined.kycVerified = false;
+        updateDeclined.kycAdminRejectionReason = finalReason;
+        if (declinedSessionId) {
+          updateDeclined.diditSessionId = declinedSessionId;
+          updateDeclined.kycSessionId = declinedSessionId;
+        }
+      }
+
+      if (driverSnap.exists) await driverRef.set(updateDeclined, { merge: true });
+      if (userSnap.exists) await userRef.set(updateDeclined, { merge: true });
     }
 
-    const finalSnap = driverSnap.exists ? await driverRef.get() : await userRef.get();
-    const finalData = finalSnap.exists ? finalSnap.data() || {} : currentData;
+    const finalSnap = userSnap.exists ? await userRef.get() : await driverRef.get();
+    const finalData = finalSnap.exists ? (finalSnap.data() || {}) : currentData;
 
     return {
       diditStatus: String(finalData.diditStatus || "Not Started"),
       verificationStatus: String(finalData.verificationStatus || "unverified"),
       diditVerified: Boolean(finalData.diditVerified),
       adminApprovalStatus: String(finalData.adminApprovalStatus || "pending"),
+      rejectionReason: String(finalData.rejectionReason || ""),
       flaggedDuplicate,
+      isKyb: isBusiness,
     };
   } catch (error: any) {
     if (error instanceof HttpsError) throw error;
     logger.error("syncDiditVerification error:", error);
     throw new HttpsError("internal", "Unable to sync verification status right now. Please try again.");
+  }
+});
+
+// ================= SECURE SERVER-SIDE DIDIT TRACK RESET =================
+export const resetDiditVerification = onCall(async (request) => {
+  try {
+    const authUid = requireAuth(request);
+    const { db, FieldValue } = getAdmin();
+    const { isKyb: requestedKyb } = request.data || {};
+
+    const driverRef = db.collection("drivers").doc(authUid);
+    const userRef = db.collection("Users").doc(authUid);
+    const [driverSnap, userSnap] = await Promise.all([driverRef.get(), userRef.get()]);
+    const userData = userSnap.exists ? (userSnap.data() || {}) : {};
+    const driverData = driverSnap.exists ? (driverSnap.data() || {}) : {};
+    const currentData = driverSnap.exists ? { ...userData, ...driverData } : userData;
+
+    const roleLower = String(currentData.role || "").toLowerCase();
+    const isBusinessProfile =
+      String(currentData.accountType || "").toLowerCase() === "business" ||
+      roleLower === "business_driver" ||
+      roleLower === "business_shipper";
+    const isBusiness = typeof requestedKyb === "boolean" ? requestedKyb : isBusinessProfile;
+
+    const resetPayload: Record<string, any> = {
+      diditStatus: "Not Started",
+      diditVerified: false,
+      isVerified: false,
+      verificationStatus: "pending",
+      verification_status: "pending",
+      adminApprovalStatus: "pending",
+      adminApproved: false,
+      rejectionReason: "",
+      updatedAt: FieldValue.serverTimestamp(),
+    };
+
+    if (isBusiness) {
+      resetPayload.kybStatus = "Not Started";
+      resetPayload.kybVerified = false;
+      resetPayload.kybSessionId = "";
+      resetPayload.diditBusinessSessionId = "";
+      resetPayload.kybAdminApprovalStatus = "pending";
+      resetPayload.kybAdminApproved = false;
+    } else {
+      resetPayload.kycStatus = "Not Started";
+      resetPayload.kycVerified = false;
+      resetPayload.kycSessionId = "";
+      resetPayload.diditSessionId = "";
+      resetPayload.kycAdminApprovalStatus = "pending";
+      resetPayload.kycAdminApproved = false;
+    }
+
+    if (driverSnap.exists) await driverRef.set(resetPayload, { merge: true });
+    if (userSnap.exists) await userRef.set(resetPayload, { merge: true });
+
+    return {
+      status: "reset",
+      isKyb: isBusiness,
+    };
+  } catch (error: any) {
+    if (error instanceof HttpsError) throw error;
+    logger.error("resetDiditVerification error:", error);
+    throw new HttpsError("internal", "Unable to reset verification status right now. Please try again.");
   }
 });
 

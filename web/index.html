@@ -64,8 +64,30 @@
   <title>Haujzo Pro</title>
   <link rel="manifest" href="manifest.json">
 
-  <!-- Google Maps JavaScript API for Flutter Web -->
-  <script src="https://maps.googleapis.com/maps/api/js?key=AIzaSyBjDfWTXODgH0CPZudAGR6qR3qSevLVcR4&libraries=marker,places,geometry"></script>
+  <!-- Google Maps JavaScript API (loaded dynamically from Firestore app_settings/google_map_api) -->
+  <script>
+    (function () {
+      var loadPromise = null;
+      window.haujzoLoadGoogleMaps = function (apiKey) {
+        if (window.google && window.google.maps) {
+          return Promise.resolve(true);
+        }
+        if (loadPromise) return loadPromise;
+        if (!apiKey || !apiKey.trim()) return Promise.resolve(false);
+        loadPromise = new Promise(function (resolve) {
+          var script = document.createElement('script');
+          script.src = 'https://maps.googleapis.com/maps/api/js?key=' +
+            encodeURIComponent(apiKey.trim()) + '&libraries=marker,places,geometry';
+          script.async = true;
+          script.defer = true;
+          script.onload = function () { resolve(true); };
+          script.onerror = function () { loadPromise = null; resolve(false); };
+          document.head.appendChild(script);
+        });
+        return loadPromise;
+      };
+    })();
+  </script>
 
   <style>
     html, body {

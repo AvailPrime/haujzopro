@@ -1,7 +1,9 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import '../../../commons/widgets/loader/loaders.dart';
 import '../../../data/repositories/authentication/authentication_repository.dart';
+import '../../../data/services/notification_service.dart';
 import '../models/driver_model.dart';
 import '../../personalization/screens/verification/didit_verification_screen.dart';
 
@@ -100,6 +102,10 @@ class SignupController extends GetxController {
         );
 
         await authRepo.saveDriverRecord(newDriver);
+
+        if (Get.isRegistered<NotificationService>()) {
+          unawaited(NotificationService.instance.syncCurrentUserToken());
+        }
 
         isLoading.value = false;
 

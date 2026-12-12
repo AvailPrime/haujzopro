@@ -21,6 +21,7 @@ import '../../features/shop/screens/notifications/driver_notifications_screen.da
 import '../../routes/routes.dart';
 import '../../utils/constants/colors.dart';
 import '../../utils/constants/image_strings.dart';
+import '../repositories/authentication/authentication_repository.dart';
 import '../repositories/bookings/booking_repository.dart';
 import 'driver_preferences_service.dart';
 import 'web_notification_bridge_stub.dart'
@@ -72,9 +73,13 @@ class NotificationService extends GetxService {
       await web_bridge.registerWebMessagingServiceWorker();
     }
 
-    // Re-sync token whenever auth state changes
+    // Re-sync token whenever auth state changes (skip while signup is still writing initial docs)
     _authSub = FirebaseAuth.instance.authStateChanges().listen((user) {
       if (user != null) {
+        if (Get.isRegistered<AuthenticationRepository>() &&
+            AuthenticationRepository.instance.isSigningUp) {
+          return;
+        }
         _syncFcmToken(user.uid);
       }
     });
@@ -127,6 +132,10 @@ class NotificationService extends GetxService {
       // Token refresh listener
       _onTokenRefreshSub = messaging.onTokenRefresh.listen((newToken) {
         fcmToken.value = newToken;
+        if (Get.isRegistered<AuthenticationRepository>() &&
+            AuthenticationRepository.instance.isSigningUp) {
+          return;
+        }
         final uid = FirebaseAuth.instance.currentUser?.uid;
         if (uid != null && uid.isNotEmpty) {
           _saveTokenToFirestore(uid, newToken);
@@ -213,6 +222,14 @@ class NotificationService extends GetxService {
       return granted ? 'granted' : 'denied';
     } catch (_) {
       return 'denied';
+    }
+  }
+
+  /// Public helper to sync the current user's FCM token once signup docs are created.
+  Future<void> syncCurrentUserToken() async {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid != null && uid.isNotEmpty) {
+      await _syncFcmToken(uid);
     }
   }
 

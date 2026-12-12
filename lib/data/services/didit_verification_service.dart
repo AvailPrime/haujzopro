@@ -35,10 +35,21 @@ class DiditVerificationService extends GetxController {
 
   /// Authoritatively syncs the caller's Didit verification status server-side via
   /// `syncDiditVerification` (which also runs duplicate ID/CDL anti-fraud checks).
-  Future<Map<String, dynamic>> syncVerificationStatus() async {
+  Future<Map<String, dynamic>> syncVerificationStatus({
+    bool? isKyb,
+    String? expectedVendorSession,
+    String? expectedSessionId,
+  }) async {
     try {
       final callable = _functions.httpsCallable('syncDiditVerification');
-      final result = await callable.call<dynamic>();
+      final payload = <String, dynamic>{
+        if (isKyb != null) 'isKyb': isKyb,
+        if (expectedVendorSession != null && expectedVendorSession.trim().isNotEmpty)
+          'expectedVendorSession': expectedVendorSession.trim(),
+        if (expectedSessionId != null && expectedSessionId.trim().isNotEmpty)
+          'expectedSessionId': expectedSessionId.trim(),
+      };
+      final result = await callable.call<dynamic>(payload.isEmpty ? null : payload);
 
       final data = result.data;
       if (data is Map) {

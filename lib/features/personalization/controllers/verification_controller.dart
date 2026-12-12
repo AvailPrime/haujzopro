@@ -83,6 +83,11 @@ class VerificationController extends GetxController {
         if (driver != null) {
           driverModel.value = driver;
           driverModel.refresh();
+          if (Get.isRegistered<DriverProfileController>()) {
+            final profileCtrl = DriverProfileController.instance;
+            profileCtrl.driver.value = driver;
+            profileCtrl.driver.refresh();
+          }
           debugPrint(
             '[DIDIT LOAD DRIVER SUCCESS] UID: $uid | Status: ${driver.verificationStatus} / ${driver.diditStatus}',
           );
@@ -122,6 +127,8 @@ class VerificationController extends GetxController {
 
       final sessionData = await diditService.createVerificationSession(isKyb: runKyb);
       final String selectedUrl = (sessionData['url'] ?? '').toString().trim();
+      final String vendorData = (sessionData['vendorData'] ?? '').toString().trim();
+      final String actualSessionId = (sessionData['actualSessionId'] ?? '').toString().trim();
 
       if (selectedUrl.isEmpty) {
         AvailFullScreenLoader.stopLoading();
@@ -145,7 +152,11 @@ class VerificationController extends GetxController {
       );
 
       debugPrint('[DIDIT RETURNED FROM WEBVIEW] Auto-syncing status for UID: $uid');
-      await syncDiditVerificationStatus();
+      await syncDiditVerificationStatus(
+        isKyb: runKyb,
+        expectedVendorSession: vendorData.isNotEmpty ? vendorData : null,
+        expectedSessionId: actualSessionId.isNotEmpty ? actualSessionId : null,
+      );
     } on FirebaseFunctionsException catch (e) {
       debugPrint('[DIDIT START VERIFICATION CF ERROR] ${e.code}: ${e.message}');
       AvailFullScreenLoader.stopLoading();
@@ -164,7 +175,11 @@ class VerificationController extends GetxController {
   }
 
   /// Authoritatively sync verification status via the `syncDiditVerification` Cloud Function
-  Future<void> syncDiditVerificationStatus() async {
+  Future<void> syncDiditVerificationStatus({
+    bool? isKyb,
+    String? expectedVendorSession,
+    String? expectedSessionId,
+  }) async {
     try {
       final isConnected = await NetworkManager.instance.isConnected();
       if (!isConnected) return;
@@ -176,7 +191,11 @@ class VerificationController extends GetxController {
 
       bool flaggedDuplicate = false;
       if (uid != null && uid.isNotEmpty) {
-        final syncResult = await diditService.syncVerificationStatus();
+        final syncResult = await diditService.syncVerificationStatus(
+          isKyb: isKyb ?? driverModel.value.isBusiness,
+          expectedVendorSession: expectedVendorSession,
+          expectedSessionId: expectedSessionId,
+        );
         flaggedDuplicate = syncResult['flaggedDuplicate'] == true;
         await loadCurrentDriver();
       }
